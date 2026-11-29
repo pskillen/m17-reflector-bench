@@ -62,7 +62,8 @@ stderr.
  "capture": {"only_sources": [], "retention_days": null, "max_gb": null}, "codec": {"c2fx_cli": null, "libcodec2": "auto"},
  "links": [{"id": "m17-xxx-t", "kind": "client", "host": "<reflector>", "port": 17000, "module": "T",
             "capture": true, "enabled": true, "lstn_fallback": true}],
- "http": {"bind": "127.0.0.1", "port": 8770, "tls": "auto"}}
+ "http": {"bind": "127.0.0.1", "port": 8770, "tls": "auto"},
+ "tx": {"arm_minutes": 30, "max_stream_s": 30, "public_ok": []}}
 ```
 
 `links` and `http` are read by `serve`. A link `id` is 1-48 lower-case letters, digits, `.`, `_` or `-`; `kind` is
@@ -76,7 +77,10 @@ The callsign comes from `--callsign`, else `operator_callsign`; with neither, `c
 `build` folder (the `M17BENCH_C2FX_CLI` environment variable overrides it); `codec.libcodec2` is `"auto"`, a library
 path, or `"off"`. `capture.retention_days` (whole days) and `capture.max_gb` (decimal gigabytes of the whole
 `recordings/` tree) turn on [retention](../features/capture/README.md#retention); `null`, the default, keeps
-everything. Unknown keys are kept when the bench saves the file.
+everything. `tx` sets the [transmit guard](../features/transmit/README.md): `arm_minutes` (1-240) is how long an arm
+lasts, `max_stream_s` (1-120) the longest stream, and `public_ok` lists the reflector hosts (as configured on the link)
+that may be sent to although they are not on the LAN. Arming itself is never stored. Unknown keys are kept when the
+bench saves the file.
 
 ## Worked example: link, wait, report
 
