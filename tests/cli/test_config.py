@@ -21,16 +21,43 @@ def test_missing_file_gives_defaults(tmp_path: Path, monkeypatch: pytest.MonkeyP
 def test_fields_and_unknown_keys_round_trip(tmp_path: Path) -> None:
     path = tmp_path / "config.json"
     raw = {"operator_callsign": "N0CALL", "data_dir": str(tmp_path / "d"), "capture": {"only_sources": ["AB1CD"]},
-           "links": [{"id": "x"}]}  # fmt: skip
+           "future": [{"id": "x"}]}  # fmt: skip
     path.write_text(json.dumps(raw))
     config = load_config(path)
     assert config.operator_callsign == "N0CALL" and config.data_dir == tmp_path / "d"
-    assert config.capture["only_sources"] == ["AB1CD"] and config.extra == {"links": [{"id": "x"}]}
+    assert config.capture["only_sources"] == ["AB1CD"] and config.extra == {"future": [{"id": "x"}]}
     save_config(config, path)
-    assert json.loads(path.read_text())["links"] == [{"id": "x"}]
+    assert json.loads(path.read_text())["future"] == [{"id": "x"}]
+    assert path.stat().st_mode & 0o777 == 0o600
 
 
-@pytest.mark.parametrize("text", ["{", "[]", '{"link_suffix": 3}', '{"capture": {"only_sources": "AB1CD"}}'])
+def test_links_and_http_get_defaults(tmp_path: Path) -> None:
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"links": [{"id": "m17-tst", "host": "127.0.0.1", "module": "t"}]}))
+    config = load_config(path)
+    assert config.links == [
+        {"id": "m17-tst", "kind": "client", "host": "127.0.0.1", "port": 17000, "module": "T", "capture": True,
+         "enabled": True}
+    ]  # fmt: skip
+    assert config.http == {"bind": "127.0.0.1", "port": 8767}
+    save_config(config, path)
+    assert load_config(path).links == config.links
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "{",
+        "[]",
+        '{"link_suffix": 3}',
+        '{"capture": {"only_sources": "AB1CD"}}',
+        '{"links": [{"id": "x"}]}',
+        '{"links": [{"id": "Bad Id", "host": "h", "module": "A"}]}',
+        '{"links": [{"id": "a", "host": "h", "module": "AB"}]}',
+        '{"links": [{"id": "a", "host": "h", "module": "A"}, {"id": "a", "host": "h", "module": "B"}]}',
+        '{"http": {"port": "x"}}',
+    ],
+)
 def test_bad_config_raises(tmp_path: Path, text: str) -> None:
     path = tmp_path / "config.json"
     path.write_text(text)

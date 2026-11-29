@@ -7,18 +7,17 @@ import asyncio
 import contextlib
 import signal
 import sys
-import time
 from typing import TextIO
 
 from m17bench.cli._common import EXIT_ERROR, EXIT_OK, CliError, add_data_arg, config_of, data_dir_of, emit_json, error
 from m17bench.codec import available, make_derive
+from m17bench.daemon import DaemonError, EventHub, LinkRuntime, status_json
 from m17bench.links.base import LinkState, LinkStatus
-from m17bench.links.client import CallsignError, ClientLink, link_callsign
-from m17bench.protocol.packets import StreamPacket, classify
+from m17bench.links.client import CallsignError, link_callsign
 from m17bench.store.recordings import Recording, RecordingStore
-from m17bench.streams.assembler import Arrival, Assembler, Stream
 
-TICK_S = 0.2
+POLL_S = 0.2
+_LINK_FIELDS = ("state", "mode", "host", "port", "module", "callsign", "designation", "relinks", "refused_reason")
 
 
 def register(subparsers: argparse._SubParsersAction) -> None:
@@ -54,7 +53,7 @@ async def run_capture(args: argparse.Namespace, *, stop: asyncio.Event | None = 
     if not operator:
         raise CliError("set a callsign: --callsign or operator_callsign in config")
     try:
-        callsign = link_callsign(operator, args.suffix or config.link_suffix)
+        link_callsign(operator, args.suffix or config.link_suffix)  # check it before linking
     except CallsignError as exc:
         raise CliError(str(exc)) from None
     module = args.module.upper()
@@ -64,49 +63,25 @@ async def run_capture(args: argparse.Namespace, *, stop: asyncio.Event | None = 
         only = {s.strip().upper() for s in args.only_sources.split(",") if s.strip()}
     else:
         only = {str(s).upper() for s in config.capture.get("only_sources", [])}
-    own = operator.strip().upper()
+    config.operator_callsign = operator
+    if args.suffix:
+        config.link_suffix = args.suffix
+    config.capture = {**config.capture, "only_sources": sorted(only)}
 
     store = RecordingStore(data_dir_of(args, config))
     decoders = available(config)
     if not decoders:
         print("m17bench: no decoder found; recordings will have no WAV (see `m17bench decoders`)", file=sys.stderr)
-    derive = make_derive(decoders) if decoders else None
-    link_id = args.host
-    assembler = Assembler(link_id)
 
-    def keep(streams: list[Stream]) -> None:
-        for stream in streams:
-            src = stream.packets[0].packet.lsd.src_call
-            if only and src not in only:
-                continue
-            rec = store.write(stream, link=link_id, module=module, self_=src == own, derive=derive)
-            if args.json:
-                emit_json({"event": "recording", "report": rec.report}, out)
-            else:
-                print(recording_line(rec), file=out, flush=True)
-
-    def on_datagram(data: bytes, peer: tuple[str, int], t_mono_ns: int, t_utc_ns: int) -> None:
-        packet = classify(data)
-        if isinstance(packet, StreamPacket):
-            keep(assembler.feed(Arrival(data, peer, t_mono_ns, t_utc_ns), packet).closed)
+    def on_recording(rec: Recording) -> None:
+        if args.json:
+            emit_json({"event": "recording", "report": rec.report}, out)
+        else:
+            print(recording_line(rec), file=out, flush=True)
 
     def on_status(status: LinkStatus) -> None:
         if args.json:
-            emit_json(
-                {
-                    "event": "link",
-                    "state": str(status.state),
-                    "mode": status.mode,
-                    "host": status.host,
-                    "port": status.port,
-                    "module": status.module,
-                    "callsign": status.callsign,
-                    "designation": status.designation,
-                    "relinks": status.relinks,
-                    "refused_reason": status.refused_reason,
-                },
-                out,
-            )
+            emit_json({"event": "link", **{k: v for k, v in status_json(status).items() if k in _LINK_FIELDS}}, out)
         else:
             detail = status.refused_reason or status.mode or ""
             print(f"link {status.state}{'  ' + detail if detail else ''}", file=sys.stderr, flush=True)
@@ -119,28 +94,31 @@ async def run_capture(args: argparse.Namespace, *, stop: asyncio.Event | None = 
             loop.add_signal_handler(sig, stop.set)
             handled.append(sig)
 
-    link = ClientLink(
-        id=link_id,
-        host=args.host,
-        port=args.port,
-        module=module,
-        callsign=callsign,
-        on_datagram=on_datagram,
+    link_cfg = {"id": args.host, "kind": "client", "host": args.host, "port": args.port, "module": module}
+    runtime = LinkRuntime(
+        link_cfg,
+        config,
+        store,
+        EventHub(),
+        derive=make_derive(decoders) if decoders else None,
+        on_recording=on_recording,
         on_status=on_status,
     )
-    await link.start()
+    try:
+        await runtime.start()
+    except DaemonError as exc:
+        raise CliError(str(exc)) from None
     refused = None
     try:
         while not stop.is_set():
-            if link.status().state == LinkState.REFUSED:
-                refused = link.status().refused_reason
+            status = runtime.link.status() if runtime.link is not None else None
+            if status is not None and status.state == LinkState.REFUSED:
+                refused = status.refused_reason
                 break
             with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(stop.wait(), TICK_S)
-            keep(assembler.tick(time.monotonic_ns()))
+                await asyncio.wait_for(stop.wait(), POLL_S)
     finally:
-        keep(assembler.flush())
-        await link.stop()
+        await runtime.stop()
         for sig in handled:
             loop.remove_signal_handler(sig)
     if refused is not None:

@@ -6,13 +6,18 @@ A missing file gives the defaults. Keys this version does not know are kept and 
 from __future__ import annotations
 
 import json
+import os
+import re
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from m17bench.store.paths import default_data_dir
 
-_KNOWN = ("operator_callsign", "link_suffix", "data_dir", "capture", "codec")
+_KNOWN = ("operator_callsign", "link_suffix", "data_dir", "capture", "codec", "links", "http")
+DEFAULT_REFLECTOR_PORT = 17000
+DEFAULT_HTTP_PORT = 8767
 
 
 class ConfigError(ValueError):
@@ -27,6 +32,46 @@ def _default_codec() -> dict:
     return {"c2fx_cli": None, "libcodec2": "auto"}
 
 
+def _default_http() -> dict:
+    return {"bind": "127.0.0.1", "port": DEFAULT_HTTP_PORT}
+
+
+_LINK_ID_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,47}")
+
+
+def link_defaults() -> dict:
+    return {"kind": "client", "port": DEFAULT_REFLECTOR_PORT, "capture": True, "enabled": True}
+
+
+def normalise_link(raw: Any) -> dict:
+    """A link entry with its defaults filled in and every field checked. Raises ``ConfigError`` in plain words.
+
+    Fields: ``id`` (lower-case letters, digits, ``.``, ``_``, ``-``), ``kind`` (``client``), ``host``, ``port``,
+    ``module`` (one letter A-Z), ``capture`` and ``enabled``. Unknown fields are kept.
+    """
+    if not isinstance(raw, dict):
+        raise ConfigError("a link must be a JSON object")
+    link = {**link_defaults(), **raw}
+    if not isinstance(link.get("id"), str) or not _LINK_ID_RE.fullmatch(link["id"]):
+        raise ConfigError("a link id is 1-48 lower-case letters, digits, '.', '_' or '-'")
+    if link["kind"] != "client":
+        raise ConfigError(f"link {link['id']}: kind must be client")
+    if not isinstance(link.get("host"), str) or not link["host"].strip():
+        raise ConfigError(f"link {link['id']}: host is required")
+    link["host"] = link["host"].strip()
+    port = link["port"]
+    if type(port) is not int or not 0 < port <= 65535:
+        raise ConfigError(f"link {link['id']}: port must be a number from 1 to 65535")
+    module = link.get("module")
+    if not isinstance(module, str) or len(module.strip()) != 1 or not "A" <= module.strip().upper() <= "Z":
+        raise ConfigError(f"link {link['id']}: module is one letter A-Z")
+    link["module"] = module.strip().upper()
+    for key in ("capture", "enabled"):
+        if not isinstance(link[key], bool):
+            raise ConfigError(f"link {link['id']}: {key} must be true or false")
+    return link
+
+
 @dataclass
 class Config:
     operator_callsign: str | None = None
@@ -34,6 +79,8 @@ class Config:
     data_dir: Path = field(default_factory=default_data_dir)
     capture: dict = field(default_factory=_default_capture)
     codec: dict = field(default_factory=_default_codec)
+    links: list[dict] = field(default_factory=list)
+    http: dict = field(default_factory=_default_http)
     extra: dict[str, Any] = field(default_factory=dict)  # unknown keys, kept on save
 
     def to_json(self) -> dict:
@@ -44,6 +91,8 @@ class Config:
             "data_dir": str(self.data_dir),
             "capture": self.capture,
             "codec": self.codec,
+            "links": self.links,
+            "http": self.http,
         }
 
 
@@ -78,12 +127,39 @@ def load_config(path: Path) -> Config:
             raise ConfigError(f"{path}: capture.only_sources must be a list of callsigns")
     if "codec" in raw:
         config.codec = {**_default_codec(), **_expect(raw, "codec", (dict,), path)}
+    if "links" in raw:
+        links = []
+        for entry in _expect(raw, "links", (list,), path):
+            try:
+                links.append(normalise_link(entry))
+            except ConfigError as exc:
+                raise ConfigError(f"{path}: {exc}") from None
+        ids = [link["id"] for link in links]
+        if len(set(ids)) != len(ids):
+            raise ConfigError(f"{path}: link ids must be unique")
+        config.links = links
+    if "http" in raw:
+        config.http = {**_default_http(), **_expect(raw, "http", (dict,), path)}
+        port = config.http["port"]
+        if type(port) is not int or not 0 <= port <= 65535:
+            raise ConfigError(f"{path}: http.port must be a number from 0 to 65535")
+        if not isinstance(config.http["bind"], str):
+            raise ConfigError(f"{path}: http.bind must be an address")
     return config
 
 
 def save_config(config: Config, path: Path) -> None:
+    """Write the config atomically (a temporary file renamed over it), mode 0600."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(config.to_json(), indent=2) + "\n", encoding="utf-8")
-    tmp.replace(path)
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix="." + path.name + ".", suffix=".tmp")
+    tmp = Path(tmp_name)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(config.to_json(), indent=2) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
