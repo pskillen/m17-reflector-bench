@@ -16,7 +16,7 @@ from typing import Any
 
 from m17bench.store.paths import default_data_dir
 
-_KNOWN = ("operator_callsign", "link_suffix", "data_dir", "capture", "codec", "links", "http")
+_KNOWN = ("operator_callsign", "link_suffix", "data_dir", "capture", "codec", "links", "http", "tx")
 DEFAULT_REFLECTOR_PORT = 17000
 DEFAULT_HTTP_PORT = 8770
 TLS_SETTINGS = ("auto", "on", "off")
@@ -36,6 +36,11 @@ def _default_codec() -> dict:
 
 def _default_http() -> dict:
     return {"bind": "127.0.0.1", "port": DEFAULT_HTTP_PORT, "tls": "auto"}
+
+
+def default_tx() -> dict:
+    """Transmit settings. Arming is never stored: the bench always starts disarmed."""
+    return {"arm_minutes": 30, "max_stream_s": 30, "public_ok": []}
 
 
 def resolve_tls(setting: str, bind: str) -> bool:
@@ -97,6 +102,7 @@ class Config:
     codec: dict = field(default_factory=_default_codec)
     links: list[dict] = field(default_factory=list)
     http: dict = field(default_factory=_default_http)
+    tx: dict = field(default_factory=default_tx)
     extra: dict[str, Any] = field(default_factory=dict)  # unknown keys, kept on save
 
     def to_json(self) -> dict:
@@ -109,6 +115,7 @@ class Config:
             "codec": self.codec,
             "links": self.links,
             "http": self.http,
+            "tx": self.tx,
         }
 
 
@@ -170,6 +177,15 @@ def load_config(path: Path) -> Config:
             raise ConfigError(f"{path}: http.tls must be auto, on or off")
         if not isinstance(config.http.get("allow_plain_http", False), bool):
             raise ConfigError(f"{path}: http.allow_plain_http must be true or false")
+    if "tx" in raw:
+        config.tx = {**default_tx(), **_expect(raw, "tx", (dict,), path)}
+        for key, low, high in (("arm_minutes", 1, 240), ("max_stream_s", 1, 120)):
+            value = config.tx[key]
+            if isinstance(value, bool) or not isinstance(value, int | float) or not low <= value <= high:
+                raise ConfigError(f"{path}: tx.{key} must be a number from {low} to {high}")
+        hosts = config.tx["public_ok"]
+        if not isinstance(hosts, list) or not all(isinstance(h, str) and h.strip() for h in hosts):
+            raise ConfigError(f"{path}: tx.public_ok must be a list of reflector hosts")
     return config
 
 

@@ -64,6 +64,13 @@ def test_links_and_http_get_defaults(tmp_path: Path) -> None:
         '{"capture": {"retention_days": 1.5}}',
         '{"capture": {"max_gb": -1}}',
         '{"links": [{"id": "a", "host": "h", "module": "A", "lstn_fallback": "no"}]}',
+        '{"tx": []}',
+        '{"tx": {"arm_minutes": 0}}',
+        '{"tx": {"arm_minutes": 241}}',
+        '{"tx": {"max_stream_s": 121}}',
+        '{"tx": {"max_stream_s": true}}',
+        '{"tx": {"public_ok": "m17.example.org"}}',
+        '{"tx": {"public_ok": [""]}}',
     ],
 )
 def test_bad_config_raises(tmp_path: Path, text: str) -> None:
@@ -71,3 +78,14 @@ def test_bad_config_raises(tmp_path: Path, text: str) -> None:
     path.write_text(text)
     with pytest.raises(ConfigError):
         load_config(path)
+
+
+def test_tx_defaults_and_round_trip(tmp_path: Path) -> None:
+    path = tmp_path / "config.json"
+    assert load_config(path).tx == {"arm_minutes": 30, "max_stream_s": 30, "public_ok": []}
+    path.write_text(json.dumps({"tx": {"max_stream_s": 10, "public_ok": ["m17.example.org"]}}))
+    config = load_config(path)
+    assert config.tx == {"arm_minutes": 30, "max_stream_s": 10, "public_ok": ["m17.example.org"]}
+    save_config(config, path)
+    assert json.loads(path.read_text())["tx"] == config.tx
+    assert "armed" not in json.dumps(json.loads(path.read_text())["tx"])
