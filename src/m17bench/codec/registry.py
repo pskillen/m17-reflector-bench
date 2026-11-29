@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from m17bench.codec.base import Decoder, Encoder
 from m17bench.codec.c2fx_cli import C2fxCli
 from m17bench.codec.libcodec2 import LibCodec2
-from m17bench.config import Config
+
+if TYPE_CHECKING:  # config imports the store, which imports the codec package: keep this import out of runtime
+    from m17bench.config import Config
 
 ENV_C2FX_CLI = "M17BENCH_C2FX_CLI"
 
