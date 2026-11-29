@@ -2,6 +2,7 @@
 
 from m17bench.streams.analysis import PacketClass, analyse, classify_packets, codec_frames
 from m17bench.streams.assembler import Arrival, Assembler, AssemblerOutput, Received, Stream
+from m17bench.streams.compare import compare
 
 __all__ = [
     "Arrival",
@@ -13,4 +14,5 @@ __all__ = [
     "analyse",
     "classify_packets",
     "codec_frames",
+    "compare",
 ]
