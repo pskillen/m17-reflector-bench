@@ -18,6 +18,8 @@ from m17bench.cli import build_parser
 from m17bench.cli._common import CliError
 from m17bench.cli.serve import run_serve
 from m17bench.server.runtime import read_daemon_json, write_daemon_json
+from m17bench.store import RecordingStore
+from m17bench.store.paths import PathError
 
 
 @pytest.fixture(autouse=True)
@@ -30,6 +32,7 @@ def no_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 class Bench:
     def __init__(self, fake, data: Path, config: Path, base: str, token: str) -> None:
         self.fake, self.data, self.config, self.base, self.token = fake, data, config, base, token
+        self.out = io.StringIO()  # what ``serve`` printed
 
     def client(self, **kw) -> httpx.AsyncClient:
         headers = {"Authorization": f"Bearer {self.token}", **kw.pop("headers", {})}
@@ -43,13 +46,16 @@ async def serving(fake, tmp_path: Path, **link) -> AsyncIterator[Bench]:
     config = write_config(tmp_path / "config.json", data, host, port, **link)
     args = build_parser().parse_args(["--config", str(config), "serve", "--data", str(data), "--port", "0"])
     stop = asyncio.Event()
-    task = asyncio.create_task(run_serve(args, stop=stop, out=io.StringIO()))
+    out = io.StringIO()
+    task = asyncio.create_task(run_serve(args, stop=stop, out=out))
     try:
         await wait_until(lambda: read_daemon_json(data) is not None or task.done())
         state = read_daemon_json(data)
         assert state is not None, task.result()
         token = (data / "secret").read_text().strip()
-        yield Bench(fake, data, config, f"http://127.0.0.1:{state['port']}", token)
+        bench = Bench(fake, data, config, f"http://127.0.0.1:{state['port']}", token)
+        bench.out = out
+        yield bench
     finally:
         stop.set()
         await task
@@ -80,6 +86,12 @@ def test_auth_host_origin_and_pairing(fake_reflector, tmp_path: Path) -> None:
             assert r.status_code == 401 and "m17bench pair" in r.json()["error"]
             r = await anon.get("/api/status", headers={"Host": "evil.example"})
             assert r.status_code == 400
+            r = await anon.get("/api/status", headers={"Host": "127.0.0.1:1"})  # not the listening port
+            assert r.status_code == 400
+            r = await anon.get("/api/status", headers={"Host": "127.0.0.1"})
+            assert r.status_code == 401
+            assert "pair a browser: run m17bench pair" in bench.out.getvalue()  # not a terminal: no token
+            assert bench.token not in bench.out.getvalue()
             r = await anon.get("/api/status", headers={"Authorization": "Bearer " + "0" * 32})
             assert r.status_code == 401
             r = await anon.get("/", params={"t": bench.token})
@@ -138,7 +150,8 @@ def test_status_then_a_stream_is_recorded_and_streamed(fake_reflector, tmp_path:
             ):
                 r = await c.get(httpx.URL(bench.base).copy_with(raw_path=raw.encode()))
                 assert r.status_code in (400, 404) and bench.token not in r.text
-            assert (await c.get("/api/recordings/20990101T000000.000Z-T-0000")).status_code == 404
+            r = await c.get("/api/recordings/20990101T000000.000Z-T-0000")
+            assert r.status_code == 404 and r.json() == {"error": "no such recording"}
 
             r = await c.patch(f"/api/recordings/{rec_id}", json={"label": "first", "tags": ["a"]})
             assert r.status_code == 200 and r.json()["label"] == "first"
@@ -231,9 +244,37 @@ def test_link_routes_and_errors(fake_reflector, tmp_path: Path) -> None:
                 ("GET", "/api/tls/ca.pem"),
                 ("GET", "/api/tls/ca.crt"),
                 ("GET", "/api/events"),
+                ("POST", "/api/tx/arm"),
+                ("POST", "/api/tx/disarm"),
+                ("POST", "/api/tx/stop"),
+                ("POST", "/api/sends"),
+                ("PUT", "/api/echo"),
             }
             assert paths == expected
             assert (await c.get("/docs")).status_code == 404
+
+    run(body())
+
+
+def test_turning_the_lstn_fallback_off_relinks_and_is_saved(fake_reflector, tmp_path: Path) -> None:
+    async def body() -> None:
+        async with serving(fake_reflector(accept_lstn=False), tmp_path) as bench, bench.client() as c:
+            await wait_until(lambda: bench.fake.count(b"CONN") >= 1)
+            [link] = (await c.get("/api/links")).json()
+            assert link["lstn_fallback"] is True
+            r = await c.put("/api/links/m17-tst", json={"lstn_fallback": False})
+            assert r.status_code == 200 and r.json()["lstn_fallback"] is False
+            conns = bench.fake.count(b"CONN")
+
+            async def refused() -> bool:
+                return (await c.get("/api/links")).json()[0]["state"] == "refused"
+
+            for _ in range(100):
+                if await refused():
+                    break
+                await asyncio.sleep(0.05)
+            assert await refused() and bench.fake.count(b"CONN") == conns
+            assert json.loads(bench.config.read_text())["links"][0]["lstn_fallback"] is False
 
     run(body())
 
@@ -256,7 +297,12 @@ def test_a_second_serve_refuses_while_daemon_json_names_a_live_pid(tmp_path: Pat
         (["--lan", "*"], "every interface"),
         (["--lan", "8.8.8.8"], "private LAN or loopback"),
         (["--lan", "fe80::1%eth0"], "unscoped"),
-        (["--lan", "169.254.1.1", "--tls"], "only vouches for"),
+        (["--lan", "169.254.1.1", "--tls"], "private LAN or loopback"),
+        (["--lan", "fe80::1"], "private LAN or loopback"),
+        (["--lan", "198.18.0.1"], "private LAN or loopback"),
+        (["--lan", "192.0.2.1"], "private LAN or loopback"),
+        (["--lan", "fc00::1"], "private LAN or loopback"),
+        (["--lan", "192.168.1.20", "--no-tls"], "--allow-plain-http"),
     ],
 )
 def test_serve_refuses_a_bad_listen_address(tmp_path: Path, argv: list[str], words: str) -> None:
@@ -265,3 +311,77 @@ def test_serve_refuses_a_bad_listen_address(tmp_path: Path, argv: list[str], wor
     with pytest.raises(CliError, match=words):
         asyncio.run(run_serve(args))
     assert not (data / "daemon.json").exists()
+
+
+def test_plain_http_on_a_lan_address_needs_the_named_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def no_listen(host: str, port: int):
+        raise CliError("stopped before listening")
+
+    monkeypatch.setattr("m17bench.cli.serve._listen", no_listen)
+    data = tmp_path / "data"
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"http": {"bind": "192.168.1.20", "tls": "off"}}))
+    base = ["--config", str(config), "serve", "--data", str(data)]
+    with pytest.raises(CliError, match="sends the token unencrypted; add --allow-plain-http"):
+        asyncio.run(run_serve(build_parser().parse_args(base)))
+    assert "warning" not in capsys.readouterr().err
+    with pytest.raises(CliError, match="stopped before listening"):
+        asyncio.run(run_serve(build_parser().parse_args([*base, "--allow-plain-http"])))
+    assert capsys.readouterr().err.count("warning: plain HTTP on a LAN address") == 1
+    config.write_text(json.dumps({"http": {"bind": "192.168.1.20", "tls": "off", "allow_plain_http": True}}))
+    with pytest.raises(CliError, match="stopped before listening"):
+        asyncio.run(run_serve(build_parser().parse_args(base)))
+    assert "warning: plain HTTP" in capsys.readouterr().err
+
+
+def test_file_route_refusals_reach_the_handler(fake_reflector, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import m17bench.server.app as app_module
+
+    entered: list[str] = []
+    refused: list[str] = []
+    real_folder, real_inside = app_module._folder, app_module.inside
+
+    def folder(daemon, rec_id):
+        entered.append(rec_id)
+        return real_folder(daemon, rec_id)
+
+    def inside(root, path):
+        try:
+            return real_inside(root, path)
+        except PathError:
+            refused.append(str(path))
+            raise
+
+    monkeypatch.setattr(app_module, "_folder", folder)
+    monkeypatch.setattr(app_module, "inside", inside)
+
+    async def body() -> None:
+        async with serving(fake_reflector(), tmp_path) as bench, bench.client() as c:
+            await wait_until(lambda: bench.fake.clients)
+            await bench.fake.send_to_clients("T", datagrams(0xAC2B))
+            await wait_until(lambda: len(RecordingStore(bench.data).list()) == 1)
+            rec_id = RecordingStore(bench.data).list()[0]["id"]
+            folder_path = RecordingStore(bench.data).path_of(rec_id)
+            secret = bench.data / "secret"
+            (folder_path / "x.json").symlink_to(os.path.relpath(secret, folder_path))
+            assert (folder_path / "x.json").read_text() == secret.read_text()  # the link would leak the token
+            (folder_path / ".hidden.json").write_text('{"hidden": "planted"}')
+            (folder_path / "a b.json").write_text('{"spaced": "planted"}')
+
+            for name, planted in (
+                ("x.json", None),
+                (".hidden.json", "hidden"),
+                ("a%20b.json", "spaced"),
+                ("a%00.json", None),
+            ):
+                entered.clear()
+                raw = f"/api/recordings/{rec_id}/files/{name}"
+                r = await c.get(httpx.URL(bench.base).copy_with(raw_path=raw.encode()))
+                assert r.status_code == 404 and r.json() == {"error": "not found"}, name
+                assert entered == [rec_id], name  # routing matched: get_file refused it
+                assert bench.token not in r.text and (planted is None or planted not in r.text)
+            assert refused == ["x.json"]  # the symlink passed the name check and inside() refused it
+
+    run(body())

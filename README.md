@@ -5,7 +5,8 @@ records the voice and data streams that pass through, and reports on what it saw
 developers can check how a reflector behaves.
 
 **Status:** pre-release. Capture: done (foreground capture, the daemon and its API, LAN access with HTTPS and phone
-pairing). Test transmit and the web view come next.
+pairing). Test transmit: guarded sending of clips (`m17bench arm`, `m17bench send`). Delayed echo and the web view
+come next.
 
 ## Install from a checkout
 
@@ -28,6 +29,10 @@ checkout, then set `codec.c2fx_cli`) or a system libcodec2; `uv run m17bench dec
 
 `uv run m17bench serve` runs the daemon for every configured link; `serve --lan <address>` and `m17bench pair` open
 it to a phone on the LAN, over HTTPS with the bench's own CA (see [LAN access](docs/features/lan-access/README.md)).
+
+Sending a test stream: set `operator_callsign`, then `uv run m17bench arm` and `uv run m17bench send builtin:tone
+--wait` with the daemon running; every send goes through the transmit guard and is kept as a self recording. Read
+[on the air](docs/guide/on-air.md) first.
 
 Use your own reflector or a module you know is quiet. More in the [quick start](docs/guide/quick-start.md) and the
 [CLI reference](docs/reference/cli.md).

@@ -123,6 +123,25 @@ def test_only_sources_skips_a_stranger(fake_reflector, tmp_path: Path) -> None:
     assert "N0CALL → BROADCAST  78 frames  whole" in out
 
 
+def test_capture_no_lstn_fallback_exits_2_when_refused(
+    fake_reflector, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = fake_reflector(accept_lstn=False)
+    data = tmp_path / "data"
+
+    async def body() -> int:
+        host, port = await fake.start()
+        argv = ["--config", str(data / "none.json"), "capture", "--host", host, "--port", str(port), "--module", "T"]
+        argv += ["--callsign", "N0CALL", "--data", str(data), "--no-lstn-fallback"]
+        code = await asyncio.wait_for(run_capture(build_parser().parse_args(argv), out=io.StringIO()), 10)
+        await fake.stop()
+        return code
+
+    assert asyncio.run(body()) == 2
+    assert fake.count(b"CONN") == 0
+    assert "refused a listen-only link to module T" in capsys.readouterr().err
+
+
 def test_capture_without_callsign_exits_2(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     code = main(["--config", str(tmp_path / "none.json"), "capture", "--host", "127.0.0.1", "--module", "T"])
     assert code == 2

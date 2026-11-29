@@ -9,7 +9,7 @@ Route paths and JSON field names are public from this release on. Behaviour: [da
 Every request is checked in this order:
 
 1. **Host.** The `Host` header must be exactly the listen address (`[...]` for IPv6), `127.0.0.1` or `localhost`, with
-   an optional port; otherwise 400
+   the listening port or no port; otherwise 400
    `Invalid Host`. This stops DNS-rebinding pages.
 2. **Pairing.** `GET <any path>?t=<token>` with the right token answers a small page that sets the `mb` cookie
    (HttpOnly, SameSite=Strict, an HMAC of the token, never the token itself) and redirects to the same path without
@@ -28,18 +28,21 @@ curl -H "Authorization: Bearer $(cat ~/.local/share/m17-reflector-bench/secret)"
 ## Errors
 
 Errors are JSON `{"error": "<plain words>"}`: 400 for a bad request (a body or query that does not validate, an
-unknown field, a link field that cannot change), 401/403 as above, 404 for an unknown link, recording, file or route,
-409 for a link id already taken or a link that cannot start (no operator callsign), 503 for an unreadable secret. An
+unknown field, a link field that cannot change), 401/403 as above, 404 for an unknown link, recording (`no such recording`, without echoing the id), file or route,
+409 for a link id already taken or a link that cannot start (no operator callsign), 503 for an unreadable secret.
+A transmit refusal is 409 with the refusal code as well: `{"error": "<plain words>", "refusal": "<code>"}`, the code
+one of `no_callsign`, `bad_callsign`, `disarmed`, `public_unacknowledged`, `module_busy`, `too_long`, `too_soon`,
+`duty_limit`, `busy_sending`, `link_not_ready` or `bad_packet` ([transmit](../features/transmit/README.md#interlocks)). An
 unexpected failure is 500 `internal error` with the detail only in the daemon's log.
 
 ## Routes
 
 | Route | Does |
 | ----- | ---- |
-| `GET /api/status` | `version`, `operator_callsign`, `started_utc`, `links` (as below), `decoders` (`name`, `found`, `version`, `path`, `why_not`), `recordings` (count) |
+| `GET /api/status` | `version`, `operator_callsign`, `started_utc`, `links` (as below), `decoders` (`name`, `found`, `version`, `path`, `why_not`), `recordings` (count), `tx` (the tx state, below), `echo` (the echo state, below) |
 | `GET /api/links` | Every configured link (below) |
-| `POST /api/links` | Add a link: `{"id"?, "kind": "client", "host", "port": 17000, "module", "capture": true, "enabled": true}`. `id` defaults to `<host>-<module>` in lower case; 201 with the link. An enabled link starts at once |
-| `PUT /api/links/{id}` | Change `module`, `capture` or `enabled` (any other field is 400). A new module relinks; `enabled: false` stops the link, `true` starts it |
+| `POST /api/links` | Add a link: `{"id"?, "kind": "client", "host", "port": 17000, "module", "capture": true, "enabled": true, "lstn_fallback": true}`. `id` defaults to `<host>-<module>` in lower case; 201 with the link. An enabled link starts at once |
+| `PUT /api/links/{id}` | Change `module`, `capture`, `enabled` or `lstn_fallback` (any other field is 400). A new module or fallback setting relinks a running link; `enabled: false` stops the link, `true` starts it |
 | `DELETE /api/links/{id}` | Stop and remove the link; 204 |
 | `POST /api/links/{id}/up` · `/down` | Start or stop the link now, without changing `enabled` in the config |
 | `PUT /api/links/{id}/capture` | `{"on": bool}`: write streams or only announce them; saved as the link's `capture` |
@@ -50,6 +53,11 @@ unexpected failure is 500 `internal error` with the detail only in the daemon's 
 | `PATCH /api/recordings/{id}` | `{"label"?, "notes"?, "tags"?}`; an empty string clears a field. Answers the new card |
 | `DELETE /api/recordings/{id}` | Delete the recording; 204 |
 | `POST /api/recordings/prune` | `{"dry_run"?: false}`: apply the config's [retention](../features/capture/README.md#retention) now → `{"removed": [id, ...], "dry_run"}`; each removal is announced as `recording_deleted` |
+| `POST /api/tx/arm` | `{"minutes"?, "public_ok"?: [host, ...]}`: arm sending for `minutes` (1-240, default `tx.arm_minutes`; out of range is 400); `public_ok` hosts are added to `tx.public_ok` and saved. Answers the tx state; links relink in talk mode. No usable operator callsign: 409 `no_callsign` / `bad_callsign` |
+| `POST /api/tx/disarm` | Disarm now; links go back to listening. Answers the tx state |
+| `POST /api/tx/stop` | End the stream being sent within one frame (or cancel a send still waiting for a quiet module, which sends nothing), and any passes of its send still to come (sending stays armed). Answers the tx state |
+| `POST /api/sends` | `{"clip", "link"?, "dst"?, "repeat"?: 1, "gap_s"?, "meta_text"?, "callsign"?}`: start a [send](../features/transmit/README.md#sending). `clip` is `builtin:NAME`, `rec:ID` or a clip id (8+ digits); `link` defaults to the only link (else 400); `repeat` is 1-10; `gap_s` defaults to and may not be below the 5 s spacing (409 `too_soon`). 202 with the `send_started` body. An unknown clip or a bad `dst`, `meta_text` (over 52 bytes) or `repeat` is 400, an unknown link 404; a refusal by the guard now (`disarmed`, `too_long`, `busy_sending`, ...) is 409 and nothing is sent. Later refusals (`module_busy`, `link_not_ready`) come in `send_finished` |
+| `PUT /api/echo` | `{"enabled"?, "delay_s"?, "sources"?, "max_s"?, "target"?, "meta"?}`: turn [delayed echo](../features/echo/README.md) on or off and change its settings; only the fields given change, and everything but `enabled` is saved to the config's `echo` block. Answers the echo state. A bad value (`delay_s` outside 0.5-60, `sources` with `*`, `max_s` over `tx.max_stream_s`, `meta` not `text`/`keep`, an unknown `target` link, an unknown field) is 400 and changes nothing |
 | `GET /api/events` | Server-Sent Events, below |
 | `POST /api/token/rotate` | Write a new token; 204. Every cookie and Bearer token from the old one gets 401 from then on |
 | `GET /api/pair` | `{"url"}`: the pairing link for the listen address (`https://` when serving HTTPS) |
@@ -59,11 +67,22 @@ unexpected failure is 500 `internal error` with the detail only in the daemon's 
 
 Cards and the recording folder are described in [recording format](recording-format.md).
 
-A **link** is its config fields (`id`, `kind`, `host`, `port`, `module`, `capture`, `enabled`) plus `running`,
+A **link** is its config fields (`id`, `kind`, `host`, `port`, `module`, `capture`, `enabled`, `lstn_fallback`) plus `running`,
 `state` (`idle`, `linking`, `linked`, `relinking`, `refused`, `stopped`), `status` (the live link: `mode`
-`listen`/`conn-fallback`, `callsign`, `designation`, `relinks`, `last_packet_mono_ns`, `refused_reason`; `null` when
-not running), `error` (why it could not start) and `active_streams` (`stream`, `sid`, `src`, `dst`, `frames`,
+`listen`/`conn-fallback`/`talk`, `callsign`, `designation`, `relinks`, `last_packet_mono_ns`, `refused_reason`,
+`peer_address` (the reflector's resolved address); `null` when not running), `error` (why it could not start) and `active_streams` (`stream`, `sid`, `src`, `dst`, `frames`,
 `missing`).
+
+The **tx state** is `state` (`disarmed`, `armed`, `waiting_for_module`, `transmitting`, `cooling_down`), `armed`,
+`armed_until_utc`, `remaining_s`, `callsign` (the operator callsign when valid, else `null`), `current` (the stream
+being sent: `id`, `link_id`, `module`, `callsign`, `sid`, `max_frames`, `sent`, `stopping`; else `null`), `limits`
+(`arm_minutes`, `max_stream_s`, `spacing_s`, `duty_fraction`, `duty_window_s`, `max_per_hour`, `busy_quiet_s`,
+`busy_wait_s`), `public_ok` and `recent` (the last ten sends, newest first: the `send_started` fields plus `outcome`,
+`refusal`, `error`, `recordings`, `started_utc`, `finished_utc`). See [transmit](../features/transmit/README.md).
+
+The **echo state** is `enabled` (never saved; off at every start), `delay_s`, `sources`, `max_s`, `target`, `meta`,
+`state` (`idle`, `waiting`, `replaying`), `pending` (`link`, `src`, `sid`, `frames`, `due_in_s`, or `null`) and `recent`
+(the last ten `echo` outcome events, newest first). See [delayed echo](../features/echo/README.md).
 
 ## Events
 
@@ -78,5 +97,9 @@ oldest.
 | `stream_open` | `link`, `stream` (a key unique while open), `sid`, `src`, `dst`, `module`, `capture` |
 | `stream_progress` | `link`, `stream`, `frames`, `missing`; at most 4 a second per stream |
 | `stream_close` | `link`, `stream`, `sid`, `recorded`, `id` (only when recorded), `src`, `dst`, `frames`, `whole`, `ended_by` |
-| `recording_changed` | `id`, `card`: a new recording, or a label change |
+| `recording_changed` | `id`, `card`: a new recording, or a label change. A self recording of what the bench sent comes only as this, never as `stream_close` |
 | `recording_deleted` | `id` |
+| `tx_state` | The tx state above: the keys of `Guard.state()` plus `recent`; sent on every change (arm, disarm, expiry, a send starting, stopping or ending) |
+| `send_started` | `send`, `origin`, `link`, `module`, `src`, `dst`, `frames`, `duration_s`, `passes`, `clip` ([sending](../features/transmit/README.md#events)) |
+| `send_finished` | `send`, `origin`, `outcome` (`done`, `stopped`, `refused`, `failed`), `refusal`, `error`, `recordings` |
+| `echo` | `phase` (`skipped`, `waiting`, `replaced`, `dropped`, `replaying`, `sent`, `refused`, `stopped`, `failed`), `link`, `src`, `sid`, `reason` (when the phase has one), `send` (from `replaying` on), `delay_s` (on `waiting`) ([delayed echo](../features/echo/README.md#state-and-events)) |

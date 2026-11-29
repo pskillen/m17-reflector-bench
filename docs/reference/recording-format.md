@@ -47,6 +47,7 @@ it (`m17bench.store.load_stream(folder)` gives the `Stream` back).
 | `id` | The recording id |
 | `files` | `{"packets": "packets.ndjson", "c2": "payload.c2", "wav": {"c2fx": "audio.c2fx.wav", ...}}`; `wav` maps each decoder name to its file, `{}` when no decoder was found |
 | `decoders` | One entry per decoder tried: `{"c2fx": {"version": "0.2.1", "file": "audio.c2fx.wav", "error": null}}`; a decoder that failed has `file` `null` and its `error` |
+| `sent_by` | The send id when this bench sent the stream (a [self recording](../features/transmit/README.md#self-recordings)), else `null` |
 | `import` | Imports only: `{"file": <source name>, "bad_lines": n}` |
 
 **`recording.json`** (the card):
@@ -59,6 +60,7 @@ it (`m17bench.store.load_stream(folder)` gives the `Stream` back).
 | `frames` | Distinct good frames (`frames.ok` in the report) |
 | `whole` | The report's verdict |
 | `self` | True when the source is the operator's own callsign |
+| `sent_by` | The send id when this bench sent the stream, else `null` |
 | `label`, `notes`, `tags` | Set by `m17bench recordings label`; `null`, `null`, `[]` at first |
 | `imported_from` | The source file name for imports, else `null` |
 | `timing` | `measured` (real arrival times) or `synthetic` (imports: 40 ms spacing, report `timing` is `null`) |
@@ -74,3 +76,28 @@ The older capture format: text, one 54-byte stream packet per line as hex, named
 counted in `import.bad_lines` and skipped. A sibling `.json` summary is read only for `self`. With no arrival times,
 packets are spaced 40 ms apart from the start time in the name; the peer is recorded as `0.0.0.0:0` and the link as
 `import`.
+
+## Clips on disk
+
+`m17bench.store.ClipStore` keeps [clips](../features/clips/README.md) beside the recordings:
+
+```text
+<data>/clips/<id>/
+  clip.json      the card
+  payloads.bin   the voice payloads, 16 bytes each (two Codec 2 3200 frames, earlier first), in order
+```
+
+`<id>` is the SHA-256 (hex) of `payloads.bin`. A clip is written into a `.partial-<pid>` folder and renamed into place.
+Built-ins are only written here once used; `clip ls` shows them either way (`added_utc` is `null` until then).
+
+| `clip.json` key | Meaning |
+| --------------- | ------- |
+| `id` | The folder name |
+| `name` | File stem, recording id or built-in name |
+| `kind` | `wav`, `c2`, `payload`, `recording` or `builtin` |
+| `source` | The file name, `rec:<id>` or `builtin:<name>` |
+| `frames`, `duration_s` | Stream payloads, and `frames` × 0.04 s |
+| `added_utc` | When it was stored (ISO 8601, ms, `Z`) |
+| `encoder` | `{"name", "version"}` for a WAV, else `null` |
+| `normalised` | For a WAV, whether it was peak-normalised to -3 dBFS; else `null` |
+| `gaps` | For a recording, `skip` or `silence`; else `null` |

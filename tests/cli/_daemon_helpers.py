@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
 import threading
 import time
 from collections.abc import Callable
@@ -16,6 +17,7 @@ from server._server_helpers import datagrams, write_config
 from m17bench.cli import build_parser
 from m17bench.cli.serve import run_serve
 from m17bench.server.runtime import read_daemon_json
+from m17bench.tx import TxLimits
 
 
 def until(predicate: Callable[[], object], timeout: float = 5.0) -> None:
@@ -27,11 +29,26 @@ def until(predicate: Callable[[], object], timeout: float = 5.0) -> None:
 
 
 class RunningDaemon:
-    def __init__(self, tmp_path: Path, *, serve_args: tuple[str, ...] = (), **link) -> None:
+    def __init__(
+        self,
+        tmp_path: Path,
+        *,
+        serve_args: tuple[str, ...] = (),
+        top: dict | None = None,
+        linked: bool = True,
+        fake: dict | None = None,
+        tx_limits: TxLimits | None = None,
+        **link,
+    ) -> None:
+        """``top`` overrides top-level config keys (a value of None removes the key); ``linked`` waits for the link;
+        ``fake`` is passed to the fake reflector, ``tx_limits`` to the daemon's guard."""
         self.serve_args = serve_args
+        self.top = top or {}
+        self.linked = linked
         self.data = tmp_path / "data"
         self.config = tmp_path / "config.json"
-        self.fake = FakeReflector()
+        self.fake = FakeReflector(**(fake or {}))
+        self.tx_limits = tx_limits
         self.link = link
         self.loop: asyncio.AbstractEventLoop | None = None
         self._stop: asyncio.Event | None = None
@@ -42,12 +59,16 @@ class RunningDaemon:
     async def _main(self) -> None:
         host, self.fake_port = await self.fake.start()
         write_config(self.config, self.data, host, self.fake_port, **self.link)
+        if self.top:
+            raw = json.loads(self.config.read_text())
+            raw.update(self.top)
+            self.config.write_text(json.dumps({k: v for k, v in raw.items() if v is not None}))
         args = build_parser().parse_args(
             ["--config", str(self.config), "serve", "--data", str(self.data), "--port", "0", *self.serve_args]
         )
         self.loop, self._stop = asyncio.get_running_loop(), asyncio.Event()
         try:
-            self.result = await run_serve(args, stop=self._stop, out=io.StringIO())
+            self.result = await run_serve(args, stop=self._stop, out=io.StringIO(), tx_limits=self.tx_limits)
         except Exception as exc:  # noqa: BLE001 - surfaced by start()
             self.result = exc
         finally:
@@ -57,7 +78,8 @@ class RunningDaemon:
         self._thread.start()
         until(lambda: read_daemon_json(self.data) is not None or not self._thread.is_alive())
         assert read_daemon_json(self.data) is not None, self.result
-        until(lambda: self.fake.clients)
+        if self.linked:
+            until(lambda: self.fake.clients)
         return self
 
     def argv(self, *words: str) -> list[str]:

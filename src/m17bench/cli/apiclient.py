@@ -25,11 +25,13 @@ class DaemonNotRunning(RuntimeError):
 
 
 class ApiError(RuntimeError):
-    """The daemon answered with an error, or could not be reached. ``status`` is the HTTP status (0: no answer)."""
+    """The daemon answered with an error, or could not be reached. ``status`` is the HTTP status (0: no answer);
+    ``refusal`` is the transmit guard's refusal code when the daemon refused to arm or send (409)."""
 
-    def __init__(self, message: str, status: int = 0) -> None:
+    def __init__(self, message: str, status: int = 0, refusal: str | None = None) -> None:
         super().__init__(message)
         self.status = status
+        self.refusal = refusal
 
 
 class ApiClient:
@@ -76,7 +78,7 @@ class ApiClient:
         except httpx.HTTPError as exc:
             raise ApiError(f"could not reach the daemon at {self.base}: {exc}") from None
         if resp.status_code >= 400:
-            raise ApiError(_error_text(resp), resp.status_code)
+            raise ApiError(_error_text(resp), resp.status_code, _refusal(resp))
         return resp
 
     def _json(self, resp: httpx.Response) -> Any:
@@ -129,6 +131,14 @@ class ApiClient:
             raise TimeoutError("no event in time") from None
         except httpx.HTTPError as exc:
             raise ApiError(f"could not reach the daemon at {self.base}: {exc}") from None
+
+
+def _refusal(resp: httpx.Response) -> str | None:
+    try:
+        code = resp.json().get("refusal")
+    except (ValueError, AttributeError):
+        return None
+    return code if isinstance(code, str) else None
 
 
 def _error_text(resp: httpx.Response) -> str:

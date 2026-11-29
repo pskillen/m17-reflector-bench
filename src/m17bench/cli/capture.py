@@ -34,6 +34,12 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     p.add_argument("--module", help="module letter A-Z (foreground capture)")
     p.add_argument("--callsign", help="your callsign (default: operator_callsign in config)")
     p.add_argument("--suffix", help="the one-letter link suffix (default: link_suffix in config, else B)")
+    p.add_argument(
+        "--no-lstn-fallback",
+        dest="lstn_fallback",
+        action="store_false",
+        help="stay listen-only: give up if the reflector refuses LSTN instead of linking with CONN",
+    )
     add_data_arg(p)
     p.add_argument("--only-sources", metavar="CALL,...", help="keep only streams from these source callsigns")
     p.add_argument("--json", action="store_true", help="one NDJSON object per event")
@@ -111,7 +117,14 @@ async def run_capture(args: argparse.Namespace, *, stop: asyncio.Event | None = 
             loop.add_signal_handler(sig, stop.set)
             handled.append(sig)
 
-    link_cfg = {"id": args.host, "kind": "client", "host": args.host, "port": args.port, "module": module}
+    link_cfg = {
+        "id": args.host,
+        "kind": "client",
+        "host": args.host,
+        "port": args.port,
+        "module": module,
+        "lstn_fallback": getattr(args, "lstn_fallback", True),
+    }
     runtime = LinkRuntime(
         link_cfg,
         config,

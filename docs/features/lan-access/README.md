@@ -12,10 +12,13 @@ addresses, and nothing here is meant to face one.
 
 `serve --lan ADDRESS` (or `http.bind` in the config) takes one numeric address:
 
-- **Accepted:** loopback (`127.x`, `::1`) and private addresses (`10.x`, `172.16-31.x`, `192.168.x`, `fd00::/8`, and
-  other private ranges such as `169.254.x` for plain HTTP).
+- **Accepted:** exactly the ranges the bench CA can vouch for: loopback (`127.0.0.0/8`, `::1`) and the private LAN
+  ranges `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` and `fd00::/8`. The one list lives in `m17bench.netaddr`
+  (`LAN_NETWORKS`); the CA's name constraints use it too.
 - **Refused:** every interface (`0.0.0.0`, `::`, `*`, empty), names (`localhost`, a host name), scoped IPv6
-  (`fe80::1%eth0`), IPv4-mapped IPv6, multicast, and any public address. The refusal says why and exits 2.
+  (`fe80::1%eth0`), IPv4-mapped IPv6, multicast, any public address, and the special ranges outside that list, such
+  as link-local (`169.254.x`, `fe80::1`), benchmarking (`198.18.x`), documentation (`192.0.2.x`) and `fc00::/8`.
+  The refusal says "use a private LAN or loopback address" and exits 2.
 
 The operating system must also let the bench bind it, so it has to be an address this computer holds.
 
@@ -32,7 +35,10 @@ loopback included:
 - **Rotation** (`m17bench token --rotate`, which asks first unless `--yes`, or `POST /api/token/rotate`) writes a new
   token. Every cookie and Bearer token made from the old one fails on its next request; pair again.
 
-The `Host` header must be the listen address, `localhost` or `127.0.0.1` (with an optional port), and a cookie-paired
+`serve` prints `pair a browser:` with the link only when its output is a terminal; to a log or a pipe it prints
+`pair a browser: run m17bench pair` instead, so the token is not written down by accident.
+
+The `Host` header must be the listen address, `localhost` or `127.0.0.1` (with the listening port or none), and a cookie-paired
 write must carry an `Origin` matching it; see [API auth](../../reference/api.md#auth).
 
 ## HTTPS
@@ -41,6 +47,12 @@ Phone browsers keep some features (the camera, the microphone) for secure pages,
 a LAN listener serves **HTTPS by default**. `http.tls` is `auto` (the default: on for a LAN address, off for
 loopback), `on` or `off`; `serve --tls` / `--no-tls` overrides it for one run. There is one listener: plain HTTP to an
 HTTPS port fails, and nothing redirects it.
+
+Plain HTTP on a LAN address needs a named flag, because the token (which can arm the transmitter) would cross the
+network in the clear. With TLS off on a non-loopback address, `serve` exits 2 with "plain HTTP on a LAN address sends
+the token unencrypted; add --allow-plain-http to do it anyway", unless `--allow-plain-http` is given or the config has
+`http.allow_plain_http: true`. When allowed it prints one warning line to stderr, and `m17bench pair` prints the same
+warning for such an address.
 
 The bench makes its own certificates, in-process, under `<data>/tls/` (mode 0700):
 
@@ -52,8 +64,6 @@ The bench makes its own certificates, in-process, under `<data>/tls/` (mode 0700
   `127.0.0.1` and `localhost`, for server authentication only. It is **reissued at start** when the listen address is
   not among its names (say, a new DHCP lease) or it expires within 30 days. That never changes the CA, so phones need
   nothing new.
-- An address the CA cannot vouch for (for example `169.254.1.1`) is refused for HTTPS with a plain message; use
-  `--no-tls` for it.
 
 `daemon.json` records `tls` and `ca` (the CA path), and the CLI's client then talks HTTPS and trusts that CA alone.
 

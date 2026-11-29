@@ -16,7 +16,7 @@ from typing import Any
 
 from m17bench.store.paths import default_data_dir
 
-_KNOWN = ("operator_callsign", "link_suffix", "data_dir", "capture", "codec", "links", "http")
+_KNOWN = ("operator_callsign", "link_suffix", "data_dir", "capture", "codec", "links", "http", "tx", "echo")
 DEFAULT_REFLECTOR_PORT = 17000
 DEFAULT_HTTP_PORT = 8770
 TLS_SETTINGS = ("auto", "on", "off")
@@ -38,6 +38,52 @@ def _default_http() -> dict:
     return {"bind": "127.0.0.1", "port": DEFAULT_HTTP_PORT, "tls": "auto"}
 
 
+def default_tx() -> dict:
+    """Transmit settings. Arming is never stored: the bench always starts disarmed."""
+    return {"arm_minutes": 30, "max_stream_s": 30, "public_ok": []}
+
+
+ECHO_META = ("text", "keep")
+
+
+def default_echo() -> dict:
+    """Delayed echo settings. Whether echo is on is never stored: the bench always starts with echo off."""
+    return {"delay_s": 2.0, "sources": [], "max_s": 20, "target": None, "meta": "text"}
+
+
+def _number(value: Any) -> bool:
+    return not isinstance(value, bool) and isinstance(value, int | float)
+
+
+def normalise_echo(raw: Any, *, max_stream_s: float) -> dict:
+    """Echo settings with their defaults filled in and every field checked; ``enabled`` is dropped (never stored).
+    Raises ``ConfigError`` in plain words. Unknown fields are kept.
+
+    ``delay_s`` 0.5 to 60; ``sources`` a list of callsigns (empty: the operator callsign only; ``*`` is refused);
+    ``max_s`` above 0 and at most ``tx.max_stream_s``; ``target`` a link id or null (the link the stream came from);
+    ``meta`` ``text`` (META text ``ECHO <src>``) or ``keep`` (the stream's own META field)."""
+    if not isinstance(raw, dict):
+        raise ConfigError("echo must be a JSON object")
+    echo = {**default_echo(), **raw}
+    echo.pop("enabled", None)
+    if not _number(echo["delay_s"]) or not 0.5 <= echo["delay_s"] <= 60:
+        raise ConfigError("echo.delay_s must be a number from 0.5 to 60")
+    sources = echo["sources"]
+    if not isinstance(sources, list) or not all(isinstance(s, str) and s.strip() for s in sources):
+        raise ConfigError("echo.sources must be a list of callsigns")
+    if any(s.strip() == "*" for s in sources):
+        raise ConfigError("echo.sources: '*' is only for the reflector listener, not built yet: name the callsigns")
+    echo["sources"] = list(dict.fromkeys(s.strip().upper() for s in sources))
+    if not _number(echo["max_s"]) or not 0 < echo["max_s"] <= max_stream_s:
+        raise ConfigError(f"echo.max_s must be a number above 0 and at most tx.max_stream_s ({max_stream_s:g})")
+    target = echo["target"]
+    if target is not None and (not isinstance(target, str) or not _LINK_ID_RE.fullmatch(target)):
+        raise ConfigError("echo.target must be a link id or null")
+    if echo["meta"] not in ECHO_META:
+        raise ConfigError("echo.meta must be text or keep")
+    return echo
+
+
 def resolve_tls(setting: str, bind: str) -> bool:
     """Whether a listener on ``bind`` serves HTTPS: ``auto`` is on for a LAN address and off for loopback.
 
@@ -55,14 +101,15 @@ _LINK_ID_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,47}")
 
 
 def link_defaults() -> dict:
-    return {"kind": "client", "port": DEFAULT_REFLECTOR_PORT, "capture": True, "enabled": True}
+    return {"kind": "client", "port": DEFAULT_REFLECTOR_PORT, "capture": True, "enabled": True, "lstn_fallback": True}
 
 
 def normalise_link(raw: Any) -> dict:
     """A link entry with its defaults filled in and every field checked. Raises ``ConfigError`` in plain words.
 
     Fields: ``id`` (lower-case letters, digits, ``.``, ``_``, ``-``), ``kind`` (``client``), ``host``, ``port``,
-    ``module`` (one letter A-Z), ``capture`` and ``enabled``. Unknown fields are kept.
+    ``module`` (one letter A-Z), ``capture``, ``enabled`` and ``lstn_fallback`` (send ``CONN`` when the reflector
+    refuses ``LSTN``). Unknown fields are kept.
     """
     if not isinstance(raw, dict):
         raise ConfigError("a link must be a JSON object")
@@ -81,7 +128,7 @@ def normalise_link(raw: Any) -> dict:
     if not isinstance(module, str) or len(module.strip()) != 1 or not "A" <= module.strip().upper() <= "Z":
         raise ConfigError(f"link {link['id']}: module is one letter A-Z")
     link["module"] = module.strip().upper()
-    for key in ("capture", "enabled"):
+    for key in ("capture", "enabled", "lstn_fallback"):
         if not isinstance(link[key], bool):
             raise ConfigError(f"link {link['id']}: {key} must be true or false")
     return link
@@ -96,6 +143,8 @@ class Config:
     codec: dict = field(default_factory=_default_codec)
     links: list[dict] = field(default_factory=list)
     http: dict = field(default_factory=_default_http)
+    tx: dict = field(default_factory=default_tx)
+    echo: dict = field(default_factory=default_echo)
     extra: dict[str, Any] = field(default_factory=dict)  # unknown keys, kept on save
 
     def to_json(self) -> dict:
@@ -108,6 +157,8 @@ class Config:
             "codec": self.codec,
             "links": self.links,
             "http": self.http,
+            "tx": self.tx,
+            "echo": self.echo,
         }
 
 
@@ -167,6 +218,22 @@ def load_config(path: Path) -> Config:
             raise ConfigError(f"{path}: http.bind must be an address")
         if config.http["tls"] not in TLS_SETTINGS:
             raise ConfigError(f"{path}: http.tls must be auto, on or off")
+        if not isinstance(config.http.get("allow_plain_http", False), bool):
+            raise ConfigError(f"{path}: http.allow_plain_http must be true or false")
+    if "tx" in raw:
+        config.tx = {**default_tx(), **_expect(raw, "tx", (dict,), path)}
+        for key, low, high in (("arm_minutes", 1, 240), ("max_stream_s", 1, 120)):
+            value = config.tx[key]
+            if isinstance(value, bool) or not isinstance(value, int | float) or not low <= value <= high:
+                raise ConfigError(f"{path}: tx.{key} must be a number from {low} to {high}")
+        hosts = config.tx["public_ok"]
+        if not isinstance(hosts, list) or not all(isinstance(h, str) and h.strip() for h in hosts):
+            raise ConfigError(f"{path}: tx.public_ok must be a list of reflector hosts")
+    if "echo" in raw:
+        try:
+            config.echo = normalise_echo(raw["echo"], max_stream_s=config.tx["max_stream_s"])
+        except ConfigError as exc:
+            raise ConfigError(f"{path}: {exc}") from None
     return config
 
 

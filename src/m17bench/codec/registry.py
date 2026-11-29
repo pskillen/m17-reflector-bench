@@ -1,14 +1,17 @@
-"""Which decoders this machine has: the c2fx CLI first, then a system libcodec2."""
+"""Which decoders and encoders this machine has: the c2fx CLI first, then a system libcodec2."""
 
 from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from m17bench.codec.base import Decoder
+from m17bench.codec.base import Decoder, Encoder
 from m17bench.codec.c2fx_cli import C2fxCli
 from m17bench.codec.libcodec2 import LibCodec2
-from m17bench.config import Config
+
+if TYPE_CHECKING:  # config imports the store, which imports the codec package: keep this import out of runtime
+    from m17bench.config import Config
 
 ENV_C2FX_CLI = "M17BENCH_C2FX_CLI"
 
@@ -47,6 +50,11 @@ def _probe(cfg: Config) -> list[tuple[str, Decoder | None, str | None, str | Non
 def available(cfg: Config) -> list[Decoder]:
     """The usable decoders, preferred first."""
     return [backend for _, backend, _, _ in _probe(cfg) if backend is not None]
+
+
+def encoders(cfg: Config) -> list[Encoder]:
+    """The usable encoders, preferred first (every backend found both decodes and encodes)."""
+    return [backend for backend in available(cfg) if isinstance(backend, Encoder)]
 
 
 def describe(cfg: Config) -> list[dict]:

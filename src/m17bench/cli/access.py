@@ -17,7 +17,7 @@ from m17bench import tls as bench_tls
 from m17bench.cli._common import EXIT_OK, CliError, add_data_arg, config_of, data_dir_of, emit_json, error
 from m17bench.config import DEFAULT_HTTP_PORT, Config, resolve_tls
 from m17bench.secret import SecretError, TokenSource, rotate_token
-from m17bench.server.runtime import BindError, bind_address, live_daemon, pairing_url
+from m17bench.server.runtime import PLAIN_HTTP_LAN, BindError, bind_address, live_daemon, pairing_url
 
 
 def register(subparsers: argparse._SubParsersAction) -> None:
@@ -97,6 +97,8 @@ def cmd_pair(args: argparse.Namespace) -> int:
         print(url)
         if not args.no_qr:
             segno.make_qr(url).terminal(compact=True)
+    if not secure and not ipaddress.ip_address(host).is_loopback:
+        print(f"m17bench: warning: {PLAIN_HTTP_LAN}", file=sys.stderr)
     if ipaddress.ip_address(host).is_loopback:
         print("LAN is off: start with `m17bench serve --lan <address>` to pair a phone", file=sys.stderr)
     return EXIT_OK

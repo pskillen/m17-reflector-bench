@@ -2,7 +2,10 @@
 
 ``LinkRuntime`` is one link with its assembler and tick task, shared with the foreground ``capture`` command.
 ``EventHub`` fans events out to subscribers (the API's Server-Sent Events). ``Daemon`` holds the runtimes, the
-recording store and the config, and saves link changes back to the config file.
+recording store, the transmit guard and sender, and the config, and saves link and ``tx.public_ok`` changes back to
+the config file. While the guard is armed (or a stream is still ending) every running link is in talk mode
+(``CONN``); disarmed, links listen. ``Daemon.echo`` hears every received stream open and close and replays the ones it
+accepts through ``start_send``.
 """
 
 from __future__ import annotations
@@ -11,7 +14,9 @@ import asyncio
 import contextlib
 import dataclasses
 import logging
+import secrets
 import time
+from collections import deque
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -22,9 +27,13 @@ from m17bench.config import Config, ConfigError, normalise_link, save_config
 from m17bench.links.base import LinkState, LinkStatus, LinkTimers
 from m17bench.links.client import CallsignError, ClientLink, link_callsign
 from m17bench.protocol.packets import FN_LAST, StreamPacket, classify
+from m17bench.store.clips import ClipError, ClipStore
 from m17bench.store.recordings import Derive, Recording, RecordingStore
 from m17bench.streams.analysis import analyse
 from m17bench.streams.assembler import Arrival, Assembler, Stream
+from m17bench.tx.echo import Echo
+from m17bench.tx.guard import FRAME_S, Guard, Refusal, Target, TxLimits
+from m17bench.tx.sender import Sender, check_payloads, dst_value, meta_blocks, reflector_dst
 
 log = logging.getLogger(__name__)
 
@@ -32,9 +41,23 @@ TICK_S = 0.2
 PROGRESS_EVERY_NS = 250_000_000  # at most four stream_progress events per second per stream
 QUEUE_SIZE = 256
 EVENT_TYPES = frozenset(
-    {"link_status", "stream_open", "stream_progress", "stream_close", "recording_changed", "recording_deleted"}
+    {
+        "link_status",
+        "stream_open",
+        "stream_progress",
+        "stream_close",
+        "recording_changed",
+        "recording_deleted",
+        "tx_state",
+        "send_started",
+        "send_finished",
+        "echo",
+    }
 )
-LINK_CHANGEABLE = ("module", "capture", "enabled")
+MAX_REPEAT = 10
+RECENT_SENDS = 10
+STOP_WAIT_S = 2.0  # how long ``Daemon.stop`` lets a send end with its end-bit packet
+LINK_CHANGEABLE = ("module", "capture", "enabled", "lstn_fallback")
 PRUNE_EVERY_S = 3600.0
 
 
@@ -167,8 +190,12 @@ class LinkRuntime:
         timers: LinkTimers | None = None,
         on_recording: Callable[[Recording], None] | None = None,
         on_status: Callable[[LinkStatus], None] | None = None,
+        talk: Callable[[], bool] | None = None,
+        clock: Callable[[], float] = time.monotonic,
+        on_open: Callable[[str, str], None] | None = None,
+        on_close: Callable[[str, Stream], None] | None = None,
     ) -> None:
-        self.cfg_entry = dict(link_cfg)
+        self.cfg_entry = {"lstn_fallback": True, **link_cfg}
         self.cfg = cfg
         self.store = store
         self.events = events
@@ -176,6 +203,11 @@ class LinkRuntime:
         self.timers = timers
         self.on_recording = on_recording
         self.on_status = on_status
+        self.on_open = on_open  # (link id, src) when a received stream opens
+        self.on_close = on_close  # (link id, stream) once a received stream is closed and announced
+        self.talk = talk or (lambda: False)  # start in talk mode (sending armed)?
+        self.clock = clock  # the guard's clock, for ``last_heard``
+        self.last_heard: float | None = None  # clock() at the last stream datagram on this module
         self.capture = bool(link_cfg.get("capture", True))
         self.link: ClientLink | None = None
         self.assembler: Assembler | None = None
@@ -223,10 +255,12 @@ class LinkRuntime:
             port=self.cfg_entry["port"],
             module=self.module,
             callsign=callsign,
+            lstn_fallback=self.cfg_entry["lstn_fallback"],
             on_datagram=self._on_datagram,
             on_status=self._on_status,
             **kwargs,
         )
+        await self.link.set_talk(self.talk())
         await self.link.start()
         self._tick = asyncio.create_task(self._tick_loop(), name=f"tick-{self.id}")
 
@@ -273,6 +307,19 @@ class LinkRuntime:
             "active_streams": active,
         }
 
+    def target(self) -> Target:
+        """This link as the transmit guard's ``Target``; its endpoint exists only while linked in talk mode."""
+        link, assembler = self.link, self.assembler
+        return Target(
+            link_id=self.id,
+            module=self.module,
+            host=self.cfg_entry["host"],
+            address=link.status().peer_address if link is not None else None,
+            endpoint=link._tx_endpoint if link is not None else (lambda: None),
+            activity=lambda: (bool(assembler is not None and assembler.active()), self.last_heard),
+            designation=(lambda: link.status().designation) if link is not None else (lambda: None),
+        )
+
     # -- callbacks ----------------------------------------------------------------------------------------------
 
     def _on_status(self, status: LinkStatus) -> None:
@@ -284,6 +331,7 @@ class LinkRuntime:
         packet = classify(data)
         if not isinstance(packet, StreamPacket) or self.assembler is None:
             return
+        self.last_heard = self.clock()
         out = self.assembler.feed(Arrival(data, peer, t_mono_ns, t_utc_ns), packet)
         self._closed(out.closed)
         if out.opened is not None:
@@ -302,6 +350,8 @@ class LinkRuntime:
                     "capture": self.capture,
                 }
             )
+            if self.on_open is not None:
+                self.on_open(self.id, packet.lsd.src_call)
         else:
             for stream in self.assembler.active():
                 if stream.sid == packet.sid and stream.peer == peer:
@@ -330,6 +380,13 @@ class LinkRuntime:
             task.add_done_callback(self._writes.discard)
 
     async def _finish(self, stream: Stream) -> None:
+        try:
+            await self._write_and_announce(stream)
+        finally:
+            if self.on_close is not None:
+                self.on_close(self.id, stream)
+
+    async def _write_and_announce(self, stream: Stream) -> None:
         key = _stream_key(self.id, stream)
         self._progress_ns.pop(key, None)
         src = stream.packets[0].packet.lsd.src_call
@@ -397,6 +454,8 @@ class Daemon:
         data_dir: Path | None = None,
         decoders: list[Decoder] | None = None,
         timers: LinkTimers | None = None,
+        tx_limits: TxLimits | None = None,
+        tx_clock: Callable[[], float] | None = None,
     ) -> None:
         self.cfg = cfg
         self.config_path = None if config_path is None else Path(config_path)
@@ -409,6 +468,29 @@ class Daemon:
         self.started_utc: str | None = None
         self.runtimes: dict[str, LinkRuntime] = {}
         self._pruner: asyncio.Task | None = None
+        self._tx_ticker: asyncio.Task | None = None
+        self.tx_clock = tx_clock or time.monotonic
+        self.talk = False  # the mode every running link is in (or moving to)
+        self._stopping = False
+        self.guard = Guard(
+            cfg.tx,
+            operator=lambda: self.cfg.operator_callsign,
+            limits=tx_limits or TxLimits(),
+            clock=self.tx_clock,
+            on_change=self._tx_changed,
+        )
+        self.sender = Sender(self.guard, self.store, self.events, derive=self.derive)
+        self._send_task: asyncio.Task | None = None
+        self._send_stop = asyncio.Event()
+        self._recent: deque[dict] = deque(maxlen=RECENT_SENDS)
+        self.echo = Echo(
+            cfg.echo,
+            operator=lambda: self.cfg.operator_callsign,
+            is_ours=self.sender.is_ours,
+            start_send=self.start_send,
+            publish=self.events.publish,
+            max_stream_s=lambda: float(self.cfg.tx["max_stream_s"]),
+        )
 
     def _runtime(self, link_cfg: dict) -> LinkRuntime:
         return LinkRuntime(
@@ -419,13 +501,232 @@ class Daemon:
             derive=self.derive,
             timers=self.timers,
             on_recording=lambda rec: self.events.publish({"type": "recording_changed", "id": rec.id, "card": rec.card}),
+            talk=lambda: self.talk,
+            clock=self.tx_clock,
+            on_open=lambda link_id, src: self.echo.on_stream_open(link_id, src),
+            on_close=lambda link_id, stream: self.echo.on_stream_close(link_id, stream),
         )
+
+    # -- sending --------------------------------------------------------------------------------------------------
+
+    def tx_state(self) -> dict:
+        """The guard's state plus ``recent``: the last ten sends, newest first."""
+        return {**self.guard.state(), "recent": list(self._recent)}
+
+    def _tx_changed(self, state: dict) -> None:
+        """The guard's ``on_change``: announce the state; put the links in talk mode while armed, listen otherwise.
+
+        A stream still being sent keeps talk mode until its permit is released, so its end-bit packet goes out on the
+        link it started on before the link relinks to listen."""
+        self.events.publish({"type": "tx_state", **state, "recent": list(self._recent)})
+        if self._stopping:  # the links are disconnecting: no relinking to listen on the way out
+            self.talk = False
+            return
+        talk = bool(state["armed"]) or state["current"] is not None
+        if talk == self.talk:
+            return
+        self.talk = talk
+        for runtime in self.runtimes.values():
+            if runtime.link is not None:
+                with contextlib.suppress(RuntimeError):  # no running loop: nothing is linked either
+                    asyncio.get_running_loop().create_task(runtime.link.set_talk(talk))
+
+    async def arm(self, minutes: float | None = None, public_ok: list[str] | None = None) -> dict:
+        """Arm sending; ``public_ok`` hosts are added to ``tx.public_ok`` and saved. Raises ``Refusal``."""
+        try:
+            self.guard.arm(minutes)
+        except ValueError as exc:
+            raise DaemonError(str(exc), 400) from None
+        hosts = [h.strip() for h in public_ok or [] if h and h.strip()]
+        known = {str(h).strip().lower() for h in self.cfg.tx.get("public_ok", [])}
+        added = [h for h in dict.fromkeys(hosts) if h.lower() not in known]
+        if added:
+            self.cfg.tx["public_ok"] = [*self.cfg.tx.get("public_ok", []), *added]
+            self._save()
+        return self.tx_state()
+
+    async def disarm(self) -> dict:
+        self._send_stop.set()
+        self.guard.disarm()
+        return self.tx_state()
+
+    async def stop_tx(self) -> dict:
+        """End the stream being sent within one frame, and any passes of its send still to come."""
+        self._send_stop.set()
+        self.guard.stop()
+        return self.tx_state()
+
+    def _send_runtime(self, link: str | None) -> LinkRuntime:
+        if link is not None:
+            return self.get(link)
+        if len(self.runtimes) != 1:
+            raise DaemonError(
+                f"say which link to send on: the daemon has {len(self.runtimes) or 'no'} links"
+                + (f" ({', '.join(sorted(self.runtimes))})" if self.runtimes else ""),
+                400,
+            )
+        return next(iter(self.runtimes.values()))
+
+    def sending(self) -> bool:
+        return self._send_task is not None and not self._send_task.done()
+
+    async def start_send(
+        self,
+        *,
+        clip: str | list[bytes],
+        link: str | None = None,
+        dst: str | None = None,
+        repeat: int = 1,
+        gap_s: float | None = None,
+        meta_text: str | None = None,
+        meta: bytes | None = None,
+        callsign: str | None = None,
+        origin: str = "api",
+    ) -> dict:
+        """Start sending ``clip`` (a clip spec for ``ClipStore.resolve``, or the payloads themselves) ``repeat``
+        times, ``gap_s`` apart (default and minimum: the guard's spacing), on ``link`` (default: the only link).
+
+        Every interlock but the busy module and the link is checked now: a ``Refusal`` here sends nothing. The send
+        then runs in the background; ``send_started`` is published now and ``send_finished`` when it ends. Returns
+        the ``send_started`` body. Raises ``DaemonError`` on bad arguments."""
+        clip_id = None
+        if isinstance(clip, str):
+            try:
+                found = await asyncio.to_thread(ClipStore(self.data_dir).resolve, clip, self.store)
+            except ClipError as exc:
+                raise DaemonError(str(exc), 400) from None
+            payloads, clip_id = found.payloads, found.id
+        else:
+            payloads = list(clip)
+        try:
+            payloads = check_payloads(payloads)
+            meta_blocks(meta_text, meta)
+            if dst:
+                dst_value(dst)
+        except ValueError as exc:
+            raise DaemonError(str(exc), 400) from None
+        if isinstance(repeat, bool) or not isinstance(repeat, int) or not 1 <= repeat <= MAX_REPEAT:
+            raise DaemonError(f"repeat is 1 to {MAX_REPEAT}", 400)
+        runtime = self._send_runtime(link)
+        spacing = self.guard.limits.spacing_s
+        gap = spacing if gap_s is None else float(gap_s)
+        if gap < spacing:
+            raise Refusal("too_soon", f"the gap between passes is at least {spacing:g} s: give a longer gap")
+        if self.sending():
+            raise Refusal("busy_sending", "another send is running: wait for it to finish, or stop it")
+        src = self.guard.check(runtime.target(), frames=len(payloads), callsign=callsign)
+        designation = runtime.link.status().designation if runtime.link is not None else None
+        if dst:
+            shown_dst = dst.strip().upper()
+        else:
+            shown_dst = reflector_dst(designation, runtime.module) if designation else None
+        info = {
+            "send": f"snd-{secrets.token_hex(4)}",
+            "origin": origin,
+            "link": runtime.id,
+            "module": runtime.module,
+            "src": src,
+            "dst": shown_dst,
+            "frames": len(payloads),
+            "duration_s": round(len(payloads) * FRAME_S, 3),
+            "passes": repeat,
+            "clip": clip_id,
+        }
+        self._send_stop = asyncio.Event()
+        self.events.publish({"type": "send_started", **info})
+        self._send_task = asyncio.get_running_loop().create_task(
+            self._run_send(
+                info, payloads, gap, dst=dst, meta_text=meta_text, meta=meta, callsign=callsign, stop=self._send_stop
+            ),
+            name=f"send-{info['send']}",
+        )
+        return info
+
+    async def _run_send(
+        self,
+        info: dict,
+        payloads: list[bytes],
+        gap_s: float,
+        *,
+        dst: str | None,
+        meta_text: str | None,
+        meta: bytes | None,
+        callsign: str | None,
+        stop: asyncio.Event,
+    ) -> None:
+        started = utc_now()
+        outcome, refusal, error = "done", None, None
+        recordings: list[str] = []
+        try:
+            for i in range(info["passes"]):
+                if i:
+                    with contextlib.suppress(TimeoutError):
+                        await asyncio.wait_for(stop.wait(), gap_s)
+                if stop.is_set():
+                    outcome = "stopped"
+                    break
+                runtime = self.runtimes.get(info["link"])
+                if runtime is None:
+                    outcome, error = "failed", f"link {info['link']} was removed"
+                    break
+                result = await self.sender.send(
+                    payloads,
+                    runtime.target(),
+                    send_id=info["send"],
+                    dst=dst,
+                    meta_text=meta_text,
+                    meta=meta,
+                    callsign=callsign,
+                )
+                if result["recording"]:
+                    recordings.append(result["recording"])
+                if result["outcome"] != "done":
+                    outcome, refusal, error = result["outcome"], result["refusal"], result["error"]
+                    break
+        except asyncio.CancelledError:
+            outcome, error = "stopped", "the daemon stopped"
+            raise
+        except Exception as exc:
+            log.exception("send %s failed", info["send"])
+            outcome, error = "failed", str(exc) or type(exc).__name__
+        finally:
+            finished = {
+                "send": info["send"],
+                "origin": info["origin"],
+                "outcome": outcome,
+                "refusal": refusal,
+                "error": error,
+                "recordings": recordings,
+            }
+            self._recent.appendleft({**info, **finished, "started_utc": started, "finished_utc": utc_now()})
+            self.events.publish({"type": "send_finished", **finished})
+            self.echo.on_send_finished(finished)
+
+    async def update_echo(self, changes: dict) -> dict:
+        """Turn echo on or off and change its settings; the settings (never ``enabled``) are saved to the config."""
+        target = changes.get("target")
+        if isinstance(target, str) and target not in self.runtimes:
+            raise DaemonError(f"there is no link {target!r} to echo on", 400)
+        try:
+            status = self.echo.update(changes)
+        except ValueError as exc:
+            raise DaemonError(str(exc), 400) from None
+        if set(changes) - {"enabled"}:
+            self._save()
+        return status
+
+    async def _tx_tick_loop(self) -> None:
+        while True:
+            await asyncio.sleep(TICK_S)
+            self.guard.tick()
 
     # -- life -----------------------------------------------------------------------------------------------------
 
     async def start(self) -> None:
         """Make a runtime per configured link and start the enabled ones. A link that cannot start keeps its error."""
         self.started_utc = utc_now()
+        self._stopping = False
+        self._tx_ticker = asyncio.get_running_loop().create_task(self._tx_tick_loop(), name="tx-tick")
         await self.prune()
         self._pruner = asyncio.get_running_loop().create_task(self._prune_loop(), name="prune")
         for link_cfg in self.cfg.links:
@@ -441,6 +742,22 @@ class Daemon:
             with contextlib.suppress(asyncio.CancelledError):
                 await self._pruner
             self._pruner = None
+        if self._tx_ticker is not None:
+            self._tx_ticker.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._tx_ticker
+            self._tx_ticker = None
+        self._stopping = True  # no relinking to listen on the way out
+        self.echo.enabled = False  # streams closed on the way out are not echoed
+        self.echo.close()
+        self._send_stop.set()
+        self.guard.disarm()
+        if self._send_task is not None and not self._send_task.done():
+            await asyncio.wait({self._send_task}, timeout=STOP_WAIT_S)
+            if not self._send_task.done():
+                self._send_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await self._send_task
         await asyncio.gather(*(r.stop() for r in self.runtimes.values()), return_exceptions=True)
 
     async def prune(self, *, dry_run: bool = False) -> list[str]:
@@ -474,6 +791,8 @@ class Daemon:
             "links": self.links(),
             "decoders": describe(self.cfg),
             "recordings": len(self.store.list()),
+            "tx": self.tx_state(),
+            "echo": self.echo.status(),
         }
 
     # -- links ----------------------------------------------------------------------------------------------------
@@ -513,7 +832,8 @@ class Daemon:
         return runtime.status()
 
     async def update_link(self, link_id: str, changes: dict) -> dict:
-        """Change ``module``, ``capture`` or ``enabled``. A new module relinks; ``enabled`` starts or stops it."""
+        """Change ``module``, ``capture``, ``enabled`` or ``lstn_fallback``. A new module or fallback relinks;
+        ``enabled`` starts or stops it."""
         entry = self._entry(link_id)
         unknown = set(changes) - set(LINK_CHANGEABLE)
         if unknown:
@@ -523,7 +843,7 @@ class Daemon:
         except ConfigError as exc:
             raise DaemonError(str(exc), 400) from None
         runtime = self.get(link_id)
-        relink = new["module"] != entry["module"] and runtime.running
+        relink = runtime.running and any(new[k] != entry[k] for k in ("module", "lstn_fallback"))
         entry.update(new)
         self._save()
         runtime.cfg_entry = dict(entry)

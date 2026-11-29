@@ -24,6 +24,7 @@ from m17bench.secret import SecretError, TokenSource, rotate_token
 from m17bench.server.auth import AuthMiddleware
 from m17bench.server.runtime import pairing_url
 from m17bench.store.paths import PathError, inside
+from m17bench.tx.guard import Refusal
 from m17bench.version import __version__
 
 log = logging.getLogger(__name__)
@@ -46,6 +47,11 @@ class ApiError(BaseModel):
     error: str
 
 
+class RefusalOut(BaseModel):
+    error: str
+    refusal: str = Field(description="the refusal code: one of m17bench.tx.REFUSAL_CODES, or bad_packet")
+
+
 class LinkStatusOut(BaseModel):
     id: str
     state: str
@@ -58,6 +64,7 @@ class LinkStatusOut(BaseModel):
     relinks: int
     last_packet_mono_ns: int | None
     refused_reason: str | None
+    peer_address: str | None = None
 
 
 class ActiveStream(BaseModel):
@@ -79,6 +86,7 @@ class LinkOut(BaseModel):
     module: str
     capture: bool
     enabled: bool
+    lstn_fallback: bool
     running: bool
     state: str
     status: LinkStatusOut | None
@@ -96,6 +104,7 @@ class LinkIn(BaseModel):
     module: str
     capture: bool = True
     enabled: bool = True
+    lstn_fallback: bool = Field(True, description="send CONN when the reflector refuses LSTN")
 
 
 class LinkChange(BaseModel):
@@ -104,6 +113,7 @@ class LinkChange(BaseModel):
     module: str | None = None
     capture: bool | None = None
     enabled: bool | None = None
+    lstn_fallback: bool | None = None
 
 
 class CaptureIn(BaseModel):
@@ -120,6 +130,103 @@ class DecoderOut(BaseModel):
     why_not: str | None
 
 
+class TxCurrent(BaseModel):
+    id: str
+    link_id: str
+    module: str
+    callsign: str
+    sid: int
+    max_frames: int
+    sent: int
+    stopping: bool
+
+
+class TxStateOut(BaseModel):
+    """The transmit guard's state; the ``tx_state`` event carries the same keys."""
+
+    model_config = ConfigDict(extra="allow")
+
+    state: str = Field(description="disarmed | armed | waiting_for_module | transmitting | cooling_down")
+    armed: bool
+    armed_until_utc: str | None
+    remaining_s: float
+    callsign: str | None
+    current: TxCurrent | None
+    limits: dict[str, Any]
+    public_ok: list[str]
+    recent: list[dict[str, Any]] = Field(
+        [],
+        description="the last ten sends, newest first: the send_started body plus outcome, refusal, error, recordings",
+    )
+
+
+class ArmIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    minutes: float | None = Field(None, description="1 to 240; default tx.arm_minutes")
+    public_ok: list[str] | None = Field(None, description="reflector hosts to add to tx.public_ok (saved)")
+
+
+class SendIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    clip: str = Field(description="builtin:NAME, rec:ID, or a clip id (or 8+ digit prefix)")
+    link: str | None = Field(None, description="the link to send on; default: the only link")
+    dst: str | None = Field(None, description="DST callsign; default: the link's reflector module, e.g. 'M17-TST T'")
+    repeat: int = Field(1, ge=1, le=10, description="how many times to send the clip")
+    gap_s: float | None = Field(None, description="seconds between passes; default and minimum: the guard's spacing")
+    meta_text: str | None = Field(None, description="META text, at most 52 bytes of UTF-8")
+    callsign: str | None = Field(None, description="SRC for this send instead of the operator callsign")
+
+
+class SendOut(BaseModel):
+    """The ``send_started`` event body."""
+
+    model_config = ConfigDict(extra="allow")
+
+    send: str
+    origin: str
+    link: str
+    module: str
+    src: str
+    dst: str | None
+    frames: int
+    duration_s: float
+    passes: int
+    clip: str | None = None
+
+
+class EchoIn(BaseModel):
+    """Echo changes; only the fields given change. Everything but ``enabled`` is saved to the config."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool | None = Field(None, description="turn echo on or off (always off when the daemon starts)")
+    delay_s: float | None = Field(None, description="seconds from the stream's end to the replay, 0.5 to 60")
+    sources: list[str] | None = Field(None, description="callsigns to echo; empty: the operator callsign only")
+    max_s: float | None = Field(None, description="longest stream to echo, at most tx.max_stream_s")
+    target: str | None = Field(None, description="the link to replay on; null: the link the stream came from")
+    meta: str | None = Field(None, description="text (META text 'ECHO <src>') or keep (the stream's own META)")
+
+
+class EchoOut(BaseModel):
+    """The echo controller's state; ``echo`` events carry ``phase``, ``link``, ``src``, ``sid``, ``reason``, ``send``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    enabled: bool
+    delay_s: float
+    sources: list[str]
+    max_s: float
+    target: str | None
+    meta: str
+    state: str = Field(description="idle | waiting | replaying")
+    pending: dict[str, Any] | None = Field(
+        description="the echo waiting for its delay: link, src, sid, frames, due_in_s"
+    )
+    recent: list[dict[str, Any]] = Field([], description="the last ten echo outcomes, newest first")
+
+
 class StatusOut(BaseModel):
     version: str
     operator_callsign: str | None
@@ -127,6 +234,8 @@ class StatusOut(BaseModel):
     links: list[LinkOut]
     decoders: list[DecoderOut]
     recordings: int
+    tx: TxStateOut
+    echo: EchoOut
 
 
 class Card(BaseModel):
@@ -196,6 +305,7 @@ class RecordingPatch(BaseModel):
 
 
 ERRORS: dict[int | str, dict[str, Any]] = {code: {"model": ApiError} for code in (400, 401, 403, 404, 409, 503)}
+TX_ERRORS: dict[int | str, dict[str, Any]] = {**ERRORS, 409: {"model": RefusalOut}}
 
 
 # -- helpers ------------------------------------------------------------------------------------------------------
@@ -214,7 +324,7 @@ def _folder(daemon: Daemon, rec_id: str) -> Path:
     try:
         return daemon.store.path_of(rec_id)
     except KeyError:
-        raise DaemonError(f"there is no recording {rec_id!r}", 404) from None
+        raise DaemonError("no such recording", 404) from None
 
 
 def _sse(event: dict) -> str:
@@ -270,11 +380,15 @@ def create_app(
     )
     app.state.daemon = daemon
     app.state.bind, app.state.port, app.state.tls = bind, port, tls
-    app.add_middleware(AuthMiddleware, bind=bind, tokens=tokens or TokenSource(daemon.data_dir))
+    app.add_middleware(AuthMiddleware, bind=bind, tokens=tokens or TokenSource(daemon.data_dir), port=port)
 
     @app.exception_handler(DaemonError)
     async def daemon_error(request: Request, exc: DaemonError) -> JSONResponse:
         return _error(str(exc), exc.status)
+
+    @app.exception_handler(Refusal)
+    async def refusal(request: Request, exc: Refusal) -> JSONResponse:
+        return JSONResponse({"error": str(exc), "refusal": exc.code}, status_code=409)
 
     @app.exception_handler(RequestValidationError)
     async def bad_request(request: Request, exc: RequestValidationError) -> JSONResponse:
@@ -330,6 +444,37 @@ def create_app(
     @app.put("/api/links/{link_id}/capture", response_model=LinkOut, responses=ERRORS)
     async def link_capture(link_id: str, body: CaptureIn) -> dict:
         return await daemon.set_capture(link_id, body.on)
+
+    # -- sending --------------------------------------------------------------------------------------------------
+
+    @app.post("/api/tx/arm", response_model=TxStateOut, responses=TX_ERRORS)
+    async def tx_arm(body: ArmIn | None = None) -> dict:
+        body = body or ArmIn()
+        return await daemon.arm(body.minutes, body.public_ok)
+
+    @app.post("/api/tx/disarm", response_model=TxStateOut, responses=TX_ERRORS)
+    async def tx_disarm() -> dict:
+        return await daemon.disarm()
+
+    @app.post("/api/tx/stop", response_model=TxStateOut, responses=TX_ERRORS)
+    async def tx_stop() -> dict:
+        return await daemon.stop_tx()
+
+    @app.post("/api/sends", response_model=SendOut, status_code=202, responses=TX_ERRORS)
+    async def start_send(body: SendIn) -> dict:
+        return await daemon.start_send(
+            clip=body.clip,
+            link=body.link,
+            dst=body.dst,
+            repeat=body.repeat,
+            gap_s=body.gap_s,
+            meta_text=body.meta_text,
+            callsign=body.callsign,
+        )
+
+    @app.put("/api/echo", response_model=EchoOut, responses=ERRORS)
+    async def change_echo(body: EchoIn) -> dict:
+        return await daemon.update_echo(body.model_dump(exclude_unset=True))
 
     # -- recordings -----------------------------------------------------------------------------------------------
 

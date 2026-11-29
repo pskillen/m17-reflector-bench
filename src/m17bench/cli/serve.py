@@ -6,10 +6,11 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import ipaddress
 import signal
 import socket
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import TextIO
 
@@ -23,6 +24,7 @@ from m17bench.links.base import LinkTimers
 from m17bench.secret import SecretError, TokenSource
 from m17bench.server.app import create_app
 from m17bench.server.runtime import (
+    PLAIN_HTTP_LAN,
     BindError,
     authority_host,
     bind_address,
@@ -32,6 +34,7 @@ from m17bench.server.runtime import (
     write_daemon_json,
 )
 from m17bench.store.paths import default_config_path
+from m17bench.tx.guard import TxLimits
 
 SHUTDOWN_GRACE_S = 3
 
@@ -50,6 +53,12 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         action=argparse.BooleanOptionalAction,
         default=None,
         help="serve HTTPS with the bench's own CA (default: http.tls in config, auto: on for a LAN address)",
+    )
+    p.add_argument(
+        "--allow-plain-http",
+        action="store_true",
+        help="allow plain HTTP on a LAN address (the token crosses the network unencrypted); "
+        "config: http.allow_plain_http",
     )
     p.set_defaults(func=cmd_serve)
 
@@ -86,8 +95,11 @@ async def run_serve(
     stop: asyncio.Event | None = None,
     out: TextIO | None = None,
     timers: LinkTimers | None = None,
+    tx_limits: TxLimits | None = None,
+    tx_clock: Callable[[], float] | None = None,
 ) -> int:
-    """Serve until ``stop`` is set (SIGINT/SIGTERM set it). Raises ``CliError``."""
+    """Serve until ``stop`` is set (SIGINT/SIGTERM set it). Raises ``CliError``. ``timers``, ``tx_limits`` and
+    ``tx_clock`` are for tests."""
     out = out or sys.stdout
     config_path = Path(getattr(args, "config", None) or default_config_path())
     cfg = config_of(args)
@@ -110,6 +122,10 @@ async def run_serve(
     except BindError as exc:
         raise CliError(str(exc)) from None
     secure = args.tls if args.tls is not None else resolve_tls(str(cfg.http.get("tls", "auto")), bind)
+    if not secure and not ipaddress.ip_address(bind).is_loopback:
+        if not (getattr(args, "allow_plain_http", False) or cfg.http.get("allow_plain_http") is True):
+            raise CliError(f"{PLAIN_HTTP_LAN}; add --allow-plain-http to do it anyway")
+        print(f"m17bench: warning: {PLAIN_HTTP_LAN}", file=sys.stderr, flush=True)
     files = None
     if secure:
         try:
@@ -122,7 +138,9 @@ async def run_serve(
         raise CliError("--port must be a number from 0 to 65535")
     sock = _listen(bind, port)
     port = sock.getsockname()[1]
-    daemon = Daemon(cfg, config_path=config_path, data_dir=data_dir, timers=timers)
+    daemon = Daemon(
+        cfg, config_path=config_path, data_dir=data_dir, timers=timers, tx_limits=tx_limits, tx_clock=tx_clock
+    )
     app = create_app(daemon, bind=bind, tokens=tokens, tls=secure, port=port)
     server = _Server(
         uvicorn.Config(
@@ -163,7 +181,9 @@ async def run_serve(
         print(f"m17bench serving on {scheme}://{authority_host(bind)}:{port}", file=out, flush=True)
         if files:
             print(f"CA certificate (install it on the phone): {files.ca}", file=out, flush=True)
-        print(f"pair a browser: {pairing_url(bind, port, token, tls=secure)}", file=out, flush=True)
+        # The URL carries the token: show it only to a person at a terminal, never to a log or a pipe.
+        pair = pairing_url(bind, port, token, tls=secure) if out.isatty() else "run m17bench pair"
+        print(f"pair a browser: {pair}", file=out, flush=True)
         await asyncio.wait({task, stopper}, return_when=asyncio.FIRST_COMPLETED)
     finally:
         daemon.events.close()  # end the event streams so the server can close their connections

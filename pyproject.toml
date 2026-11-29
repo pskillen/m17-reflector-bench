@@ -17,6 +17,8 @@ dependencies = [
     "httpx",
     "cryptography>=50.0.2",
     "segno>=1.6.6",
+    "numpy",
+    "scipy",
 ]
 
 [project.optional-dependencies]

@@ -140,3 +140,28 @@ def test_the_daemon_prunes_at_start_and_announces_it(fake_reflector, tmp_path: P
             await fake.stop()
 
     asyncio.run(body())
+
+
+async def _link_against(fake, tmp_path: Path, **link) -> tuple[dict, int]:
+    """Run the daemon's one link for a second against ``fake``; return its status and the CONNs the fake saw."""
+    host, port = await fake.start()
+    config_path = write_config(tmp_path / "config.json", tmp_path / "data", host, port, **link)
+    daemon = Daemon(load_config(config_path), config_path=config_path, decoders=[])
+    await daemon.start()
+    await asyncio.sleep(1.0)
+    [status] = daemon.links()
+    conns = fake.count(b"CONN")
+    await daemon.stop()
+    await fake.stop()
+    return status, conns
+
+
+def test_lstn_fallback_off_stays_listen_only(fake_reflector, tmp_path: Path) -> None:
+    status, conns = asyncio.run(_link_against(fake_reflector(accept_lstn=False), tmp_path, lstn_fallback=False))
+    assert status["lstn_fallback"] is False and status["state"] == "refused" and conns == 0
+    assert "listen-only" in status["status"]["refused_reason"]
+
+
+def test_lstn_fallback_on_by_default_links_with_conn(fake_reflector, tmp_path: Path) -> None:
+    status, conns = asyncio.run(_link_against(fake_reflector(accept_lstn=False), tmp_path))
+    assert status["lstn_fallback"] is True and status["status"]["mode"] == "conn-fallback" and conns >= 1

@@ -22,7 +22,9 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
-PERMITTED_NETWORKS = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "::1/128", "fd00::/8")
+from m17bench.netaddr import LAN_NETWORKS
+
+PERMITTED_NETWORKS = LAN_NETWORKS
 PERMITTED_DNS = "localhost"
 _CA_CN_PREFIX = "M17 Bench local CA ("
 _CA_CN_SUFFIX = ")"

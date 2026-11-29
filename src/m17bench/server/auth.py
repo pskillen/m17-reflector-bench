@@ -37,10 +37,12 @@ def _matches(value: str | None, expected: str) -> bool:
 
 
 class AuthMiddleware:
-    def __init__(self, app: ASGIApp, *, bind: str, tokens: TokenSource):
+    def __init__(self, app: ASGIApp, *, bind: str, tokens: TokenSource, port: int | None = None):
+        """``port``, when given, is the listening port: a Host header must carry it or no port at all."""
         self.app = app
         hosts = "|".join(re.escape(host) for host in {authority_host(bind), "localhost", "127.0.0.1"})
-        self.host_pattern = re.compile(rf"(?:{hosts})(?::[0-9]{{1,5}})?", re.ASCII | re.IGNORECASE)
+        ports = "[0-9]{1,5}" if port is None else str(int(port))
+        self.host_pattern = re.compile(rf"(?:{hosts})(?::{ports})?", re.ASCII | re.IGNORECASE)
         self.tokens = tokens
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
