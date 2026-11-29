@@ -39,7 +39,7 @@ unexpected failure is 500 `internal error` with the detail only in the daemon's 
 
 | Route | Does |
 | ----- | ---- |
-| `GET /api/status` | `version`, `operator_callsign`, `started_utc`, `links` (as below), `decoders` (`name`, `found`, `version`, `path`, `why_not`), `recordings` (count), `tx` (the tx state, below) |
+| `GET /api/status` | `version`, `operator_callsign`, `started_utc`, `links` (as below), `decoders` (`name`, `found`, `version`, `path`, `why_not`), `recordings` (count), `tx` (the tx state, below), `echo` (the echo state, below) |
 | `GET /api/links` | Every configured link (below) |
 | `POST /api/links` | Add a link: `{"id"?, "kind": "client", "host", "port": 17000, "module", "capture": true, "enabled": true, "lstn_fallback": true}`. `id` defaults to `<host>-<module>` in lower case; 201 with the link. An enabled link starts at once |
 | `PUT /api/links/{id}` | Change `module`, `capture`, `enabled` or `lstn_fallback` (any other field is 400). A new module or fallback setting relinks a running link; `enabled: false` stops the link, `true` starts it |
@@ -57,6 +57,7 @@ unexpected failure is 500 `internal error` with the detail only in the daemon's 
 | `POST /api/tx/disarm` | Disarm now; links go back to listening. Answers the tx state |
 | `POST /api/tx/stop` | End the stream being sent within one frame, and any passes of its send still to come (sending stays armed). Answers the tx state |
 | `POST /api/sends` | `{"clip", "link"?, "dst"?, "repeat"?: 1, "gap_s"?, "meta_text"?, "callsign"?}`: start a [send](../features/transmit/README.md#sending). `clip` is `builtin:NAME`, `rec:ID` or a clip id (8+ digits); `link` defaults to the only link (else 400); `repeat` is 1-10; `gap_s` defaults to and may not be below the 5 s spacing (409 `too_soon`). 202 with the `send_started` body. An unknown clip or a bad `dst`, `meta_text` (over 52 bytes) or `repeat` is 400, an unknown link 404; a refusal by the guard now (`disarmed`, `too_long`, `busy_sending`, ...) is 409 and nothing is sent. Later refusals (`module_busy`, `link_not_ready`) come in `send_finished` |
+| `PUT /api/echo` | `{"enabled"?, "delay_s"?, "sources"?, "max_s"?, "target"?, "meta"?}`: turn [delayed echo](../features/echo/README.md) on or off and change its settings; only the fields given change, and everything but `enabled` is saved to the config's `echo` block. Answers the echo state. A bad value (`delay_s` outside 0.5-60, `sources` with `*`, `max_s` over `tx.max_stream_s`, `meta` not `text`/`keep`, an unknown `target` link, an unknown field) is 400 and changes nothing |
 | `GET /api/events` | Server-Sent Events, below |
 | `POST /api/token/rotate` | Write a new token; 204. Every cookie and Bearer token from the old one gets 401 from then on |
 | `GET /api/pair` | `{"url"}`: the pairing link for the listen address (`https://` when serving HTTPS) |
@@ -79,6 +80,10 @@ being sent: `id`, `link_id`, `module`, `callsign`, `sid`, `max_frames`, `sent`, 
 `busy_wait_s`), `public_ok` and `recent` (the last ten sends, newest first: the `send_started` fields plus `outcome`,
 `refusal`, `error`, `recordings`, `started_utc`, `finished_utc`). See [transmit](../features/transmit/README.md).
 
+The **echo state** is `enabled` (never saved; off at every start), `delay_s`, `sources`, `max_s`, `target`, `meta`,
+`state` (`idle`, `waiting`, `replaying`), `pending` (`link`, `src`, `sid`, `frames`, `due_in_s`, or `null`) and `recent`
+(the last ten `echo` outcome events, newest first). See [delayed echo](../features/echo/README.md).
+
 ## Events
 
 `GET /api/events[?types=a,b]` is a `text/event-stream`. It opens with the comment `: subscribed`, then sends each
@@ -97,3 +102,4 @@ oldest.
 | `tx_state` | The tx state above: the keys of `Guard.state()` plus `recent`; sent on every change (arm, disarm, expiry, a send starting, stopping or ending) |
 | `send_started` | `send`, `origin`, `link`, `module`, `src`, `dst`, `frames`, `duration_s`, `passes`, `clip` ([sending](../features/transmit/README.md#events)) |
 | `send_finished` | `send`, `origin`, `outcome` (`done`, `stopped`, `refused`, `failed`), `refusal`, `error`, `recordings` |
+| `echo` | `phase` (`skipped`, `waiting`, `replaced`, `dropped`, `replaying`, `sent`, `refused`, `stopped`, `failed`), `link`, `src`, `sid`, `reason` (when the phase has one), `send` (from `replaying` on), `delay_s` (on `waiting`) ([delayed echo](../features/echo/README.md#state-and-events)) |

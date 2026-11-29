@@ -103,7 +103,7 @@ ends the send. `stop` or `disarm` between passes ends it too.
 
 | Event | Fields |
 | ----- | ------ |
-| `send_started` | `send` (the id), `origin` (`api`; `echo` later), `link`, `module`, `src`, `dst` (`null` until the designation is known), `frames`, `duration_s` (one pass), `passes`, `clip` (the clip id, or `null` for payloads given by code) |
+| `send_started` | `send` (the id), `origin` (`api`, or `echo` for a [delayed echo](../echo/README.md)), `link`, `module`, `src`, `dst` (`null` until the designation is known), `frames`, `duration_s` (one pass), `passes`, `clip` (the clip id, or `null` for payloads given by code) |
 | `send_finished` | `send`, `origin`, `outcome` (`done`, `stopped`, `refused`, `failed`), `refusal` (the code when refused), `error` (words), `recordings` (the self recordings' ids, one per pass that sent anything) |
 
 The last ten sends, newest first, are `recent` in the tx state (`GET /api/status` `tx`, and every `tx_state` event):

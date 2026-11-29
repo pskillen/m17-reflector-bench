@@ -20,6 +20,14 @@ on you.
 - **Disarm when you are done.** Arming lasts `tx.arm_minutes` (30 by default) and is never saved, so a restart is
   always disarmed. `m17bench disarm` ends it now; `m17bench stop` ends a stream mid-way.
 
+## Echo
+
+[Delayed echo](../features/echo/README.md) (`m17bench echo on`) replays your streams back onto the module a couple of
+seconds after you let go. By default it answers only your own callsign (`operator_callsign`); naming other calls in
+`echo.sources` means the bench transmits their audio under your callsign, so only add calls whose owners have agreed.
+Every echo is an ordinary send: arm first, and the limits below apply. Echo is off whenever the daemon starts, and on
+a shared module it adds a stream after every one of yours, so turn it off when you are done.
+
 ## The limits and why
 
 | Limit | Value | Why |

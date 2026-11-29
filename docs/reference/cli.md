@@ -15,7 +15,7 @@ file gives the defaults. Every command that touches recordings takes `--data DIR
 
 ## Daemon or store
 
-`status`, `link`, `capture on|off`, `wait`, `watch`, `arm`, `disarm`, `stop` and `send` talk to the running [daemon](../features/daemon/README.md),
+`status`, `link`, `capture on|off`, `wait`, `watch`, `arm`, `disarm`, `stop`, `send` and `echo` talk to the running [daemon](../features/daemon/README.md),
 found through `<data>/daemon.json` and the token in `<data>/secret`. With no daemon they exit 2 with "the daemon is
 not running: start it with `m17bench serve`". The `recordings` commands and `report <id>` go through the daemon's
 [API](api.md) when one is running on the data dir (so the web view and `watch` see changes), and read the store
@@ -49,6 +49,8 @@ stderr.
 | `disarm [--json]` | Disarms now; links go back to listening. Prints `sending disarmed`, or the tx state as JSON |
 | `stop [--json]` | Ends the stream being sent within one frame (and any passes still to come); sending stays armed. Prints the tx state line or JSON |
 | `send CLIP [--to LINK] [--dst CALL] [--repeat N] [--gap S] [--meta TEXT] [--callsign CALL] [--wait] [--timeout 120] [--json]` | [Sends](../features/transmit/README.md#sending) a clip through the transmit guard (arm first). `CLIP` is `builtin:NAME`, `rec:ID`, a clip id, or a `.wav`, `.c2` or `.bin` file (added to the clip store first). `--to` defaults to the only link; `--dst` to the reflector module (`M17-TST T`); `--repeat` 1-10, `--gap` at least 5 s. Prints `sending <id>  <frames> frames (<s> s)  on <link> module <M>  <SRC> -> <DST>`; JSON is the `send_started` body. With `--wait` it waits for the send to finish and prints each self recording's report (JSON: one report per line): exit 0 done, 1 stopped, 2 failed or timed out, 3 refused |
+| `echo [on\|off] [--json]` | Alone, shows the [delayed echo](../features/echo/README.md) state: `echo on\|off  <state>  delay <s> s  max <s> s  sources <calls>  meta <text\|keep>` (and the waiting echo, if any). `on` and `off` turn it on or off (it is off whenever the daemon starts; it never arms sending). JSON is the [echo state](api.md#routes) |
+| `echo set [--delay S] [--sources CALL,...] [--max S] [--target LINK] [--meta text\|keep] [--json]` | Changes the echo settings, saved to the config's `echo` block. `--sources ""` and `--target ""` go back to the defaults (the operator callsign; the stream's own link). A bad value (for example `--sources '*'`) exits 2 with the reason and changes nothing |
 | `watch [--types a,b]` | Prints every daemon event as one JSON object per line until Ctrl-C (exit 0). Types are those of the [event stream](../features/daemon/README.md#events) |
 | `import <file\|dir> [--module T] [--json]` | Imports `.m17s` files; prints one line (or one `recording` event) per recording. Each gets the WAVs `capture` would give it |
 | `decoders [--json]` | Lists the [codec](../features/codecs/README.md) backends, `c2fx` then `libcodec2`; with `--json` one `{"name", "found", "version", "path", "why_not"}` per line |
@@ -71,7 +73,8 @@ stderr.
  "links": [{"id": "m17-xxx-t", "kind": "client", "host": "<reflector>", "port": 17000, "module": "T",
             "capture": true, "enabled": true, "lstn_fallback": true}],
  "http": {"bind": "127.0.0.1", "port": 8770, "tls": "auto"},
- "tx": {"arm_minutes": 30, "max_stream_s": 30, "public_ok": []}}
+ "tx": {"arm_minutes": 30, "max_stream_s": 30, "public_ok": []},
+ "echo": {"delay_s": 2.0, "sources": [], "max_s": 20, "target": null, "meta": "text"}}
 ```
 
 `links` and `http` are read by `serve`. A link `id` is 1-48 lower-case letters, digits, `.`, `_` or `-`; `kind` is
@@ -87,7 +90,10 @@ path, or `"off"`. `capture.retention_days` (whole days) and `capture.max_gb` (de
 `recordings/` tree) turn on [retention](../features/capture/README.md#retention); `null`, the default, keeps
 everything. `tx` sets the [transmit guard](../features/transmit/README.md): `arm_minutes` (1-240) is how long an arm
 lasts, `max_stream_s` (1-120) the longest stream, and `public_ok` lists the reflector hosts (as configured on the link)
-that may be sent to although they are not on the LAN. Arming itself is never stored. Unknown keys are kept when the
+that may be sent to although they are not on the LAN. Arming itself is never stored. `echo` holds the
+[delayed echo](../features/echo/README.md#settings) settings: `delay_s` (0.5-60), `sources` (callsigns; empty means
+the operator callsign; `*` is refused), `max_s` (at most `tx.max_stream_s`), `target` (a link id or `null`) and `meta`
+(`text` or `keep`); whether echo is on is never stored. Unknown keys are kept when the
 bench saves the file.
 
 ## Worked example: link, wait, report
