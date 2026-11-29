@@ -10,10 +10,10 @@ readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
 license-files = ["LICENSE"]
-dependencies = ["fastapi", "uvicorn[standard]", "pydantic"]
+dependencies = ["fastapi", "uvicorn[standard]", "pydantic", "httpx"]
 
 [project.optional-dependencies]
-dev = ["pytest", "ruff", "httpx"]
+dev = ["pytest", "ruff"]
 
 [project.scripts]
 m17bench = "m17bench.cli:main"

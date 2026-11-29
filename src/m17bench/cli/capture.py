@@ -21,10 +21,17 @@ _LINK_FIELDS = ("state", "mode", "host", "port", "module", "callsign", "designat
 
 
 def register(subparsers: argparse._SubParsersAction) -> None:
-    p = subparsers.add_parser("capture", help="link to a reflector module (listen-only) and record its streams")
-    p.add_argument("--host", required=True, help="reflector host name or address")
+    p = subparsers.add_parser(
+        "capture",
+        help="link to a reflector module (listen-only) and record its streams; `capture on|off` controls the daemon",
+    )
+    p.add_argument(
+        "toggle", nargs="?", choices=("on", "off"), help="turn the running daemon's recording on or off (no --host)"
+    )
+    p.add_argument("--link", metavar="ID", help="with on|off: only this link (default: every link)")
+    p.add_argument("--host", help="reflector host name or address (foreground capture)")
     p.add_argument("--port", type=int, default=17000)
-    p.add_argument("--module", required=True, help="module letter A-Z")
+    p.add_argument("--module", help="module letter A-Z (foreground capture)")
     p.add_argument("--callsign", help="your callsign (default: operator_callsign in config)")
     p.add_argument("--suffix", help="the one-letter link suffix (default: link_suffix in config, else B)")
     add_data_arg(p)
@@ -34,6 +41,16 @@ def register(subparsers: argparse._SubParsersAction) -> None:
 
 
 def cmd_capture(args: argparse.Namespace) -> int:
+    if args.toggle is not None:
+        from m17bench.cli.client import cmd_capture_toggle, run
+
+        if args.host or args.module:
+            return error("`capture on|off` controls the daemon and takes no --host or --module")
+        return run(cmd_capture_toggle)(args)
+    if args.link:
+        return error("--link goes with `capture on|off`")
+    if not args.host or not args.module:
+        return error("capture needs --host and --module (or `capture on|off` to control the daemon)")
     try:
         return asyncio.run(run_capture(args))
     except CliError as exc:

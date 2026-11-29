@@ -9,10 +9,10 @@ from __future__ import annotations
 import argparse
 from collections.abc import Sequence
 
-from m17bench.cli import capture, codec, offline, serve
+from m17bench.cli import capture, client, codec, offline, serve
 from m17bench.version import __version__
 
-COMMAND_MODULES: list = [capture, offline, codec, serve]
+COMMAND_MODULES: list = [capture, offline, codec, serve, client]
 
 
 def build_parser() -> argparse.ArgumentParser:
