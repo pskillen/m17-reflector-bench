@@ -1,9 +1,9 @@
 # Daemon
 
 **Status:** shipped: `m17bench serve` runs every configured link in one process, records their streams and serves
-the [HTTP API](../../reference/api.md) on `127.0.0.1`; the CLI controls it (`status`, `link`, `capture on|off`,
+the [HTTP API](../../reference/api.md) on `127.0.0.1` (or one LAN address, see [LAN access](../lan-access/README.md)); the CLI controls it (`status`, `link`, `capture on|off`,
 `wait`, `watch`, see [CLI](../../reference/cli.md#daemon-or-store)) and it applies
-[retention](../capture/README.md#retention) at start and hourly. The LAN option and the web view come later.
+[retention](../capture/README.md#retention) at start and hourly. The web view comes later.
 
 ## One process owns every socket
 
@@ -29,7 +29,8 @@ to `capture.only_sources`. With it off, streams are still assembled and announce
 | Links, callsign, HTTP port | the config file (`~/.config/m17-reflector-bench/config.json` or `--config`) |
 | Recordings | `<data>/recordings/` ([recording format](../../reference/recording-format.md)) |
 | The API token | `<data>/secret`, mode 0600, made on first start |
-| The running daemon | `<data>/daemon.json`: `pid`, `host`, `port`, `tls`, `started_utc`, mode 0600; removed on exit |
+| The running daemon | `<data>/daemon.json`: `pid`, `host`, `port`, `tls`, `ca` (the CA path over HTTPS, else null), `started_utc`, mode 0600; removed on exit |
+| HTTPS certificates | `<data>/tls/` ([LAN access](../lan-access/README.md#https)) |
 
 `serve` refuses to start while `daemon.json` names a live process; delete the file if that process is not m17bench.
 SIGINT and SIGTERM stop the daemon cleanly: event streams end, each link sends `DISC`, streams still open are written,
@@ -37,5 +38,5 @@ and `daemon.json` is removed.
 
 ## Access
 
-The API answers only on `127.0.0.1`, and only to requests that carry the token: `Authorization: Bearer <token>` for
+The API answers on `127.0.0.1`, or on the one address given with `serve --lan` ([LAN access](../lan-access/README.md)), and only to requests that carry the token: `Authorization: Bearer <token>` for
 scripts, or a browser cookie set by opening the pairing link that `serve` prints. See [API](../../reference/api.md#auth).

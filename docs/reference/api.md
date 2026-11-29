@@ -1,21 +1,22 @@
 # HTTP API
 
 `m17bench serve` serves this API on `http://127.0.0.1:<port>` (default port 8770, from `http.port` in the config or
-`--port`). The machine-readable contract is `GET /api/openapi.json` (OpenAPI 3); this page says the same in words.
+`--port`), or on `https://<LAN address>:<port>` with `--lan` ([LAN access](../features/lan-access/README.md)). The machine-readable contract is `GET /api/openapi.json` (OpenAPI 3); this page says the same in words.
 Route paths and JSON field names are public from this release on. Behaviour: [daemon](../features/daemon/README.md).
 
 ## Auth
 
 Every request is checked in this order:
 
-1. **Host.** The `Host` header must be exactly `127.0.0.1` or `localhost`, with an optional port; otherwise 400
+1. **Host.** The `Host` header must be exactly the listen address (`[...]` for IPv6), `127.0.0.1` or `localhost`, with
+   an optional port; otherwise 400
    `Invalid Host`. This stops DNS-rebinding pages.
 2. **Pairing.** `GET <any path>?t=<token>` with the right token answers a small page that sets the `mb` cookie
    (HttpOnly, SameSite=Strict, an HMAC of the token, never the token itself) and redirects to the same path without
    `t`. A wrong token is 401.
 3. **Bearer.** `Authorization: Bearer <token>` is accepted for scripts; the token is the one line in `<data>/secret`.
 4. **Cookie.** Otherwise the `mb` cookie must match, or 401 `Not paired`. With the cookie, every write (`POST`, `PUT`,
-   `PATCH`, `DELETE`) and every WebSocket must carry an `Origin` equal to `http://<Host>`, or 403.
+   `PATCH`, `DELETE`) and every WebSocket must carry an `Origin` equal to `http://<Host>` or `https://<Host>`, or 403.
 
 CORS preflights are refused (403). Every response carries `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`,
 `X-Content-Type-Options: nosniff` and a `default-src 'self'` Content-Security-Policy. An unreadable secret answers 503.
@@ -50,6 +51,11 @@ unexpected failure is 500 `internal error` with the detail only in the daemon's 
 | `DELETE /api/recordings/{id}` | Delete the recording; 204 |
 | `POST /api/recordings/prune` | `{"dry_run"?: false}`: apply the config's [retention](../features/capture/README.md#retention) now → `{"removed": [id, ...], "dry_run"}`; each removal is announced as `recording_deleted` |
 | `GET /api/events` | Server-Sent Events, below |
+| `POST /api/token/rotate` | Write a new token; 204. Every cookie and Bearer token from the old one gets 401 from then on |
+| `GET /api/pair` | `{"url"}`: the pairing link for the listen address (`https://` when serving HTTPS) |
+| `GET /api/pair.svg` | That link as a QR code, `image/svg+xml` |
+| `GET /api/tls` | `{"on", "fingerprint", "not_after"}`: whether this daemon serves HTTPS, and its CA's SHA-256 fingerprint (colon-separated) and expiry |
+| `GET /api/tls/ca.pem` · `/api/tls/ca.crt` | The CA certificate as an attachment, PEM or DER (never a key); 404 when not serving HTTPS |
 
 Cards and the recording folder are described in [recording format](recording-format.md).
 

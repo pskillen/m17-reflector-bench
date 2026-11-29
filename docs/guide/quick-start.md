@@ -50,3 +50,27 @@ uv run m17bench watch                                        # one JSON event pe
 
 `m17bench wait --stream --from <your call>` waits for your next transmission and prints its report. Add `--json` to any of these for machine-readable output; see the
 [CLI reference](../reference/cli.md).
+
+## Use it from your phone
+
+Give the daemon this computer's address on your home network (find it with `ip -brief addr`); it refuses every
+interface and public addresses:
+
+```bash
+uv run m17bench serve --lan 192.168.1.20      # HTTPS by default on a LAN address
+```
+
+The phone has to trust the bench's own CA once. Copy it over (or download it later from the web view):
+
+```bash
+uv run m17bench tls ca -o m17bench-ca.crt --der   # Android takes the .crt; prints the SHA-256 fingerprint
+```
+
+On Android: Settings, Security, Encryption and credentials, Install a certificate, CA certificate; compare the
+fingerprint it shows with the one printed here. Then pair:
+
+```bash
+uv run m17bench pair                          # scan the QR code with the phone
+```
+
+The phone stays paired until you run `m17bench token --rotate`. More in [LAN access](../features/lan-access/README.md).

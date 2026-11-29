@@ -49,7 +49,10 @@ stderr.
 | `decoders [--json]` | Lists the [codec](../features/codecs/README.md) backends, `c2fx` then `libcodec2`; with `--json` one `{"name", "found", "version", "path", "why_not"}` per line |
 | `decode <id\|folder\|file.m17s\|file.c2\|file.bin> [--decoder NAME] [-o out.wav]` | Decodes to a WAV with the named backend, else the first found; default output `<name>.<decoder>.wav` in the current folder. Exit 2 when no decoder is found |
 | `compare A B [--align fn\|auto] [--include-trailers] [--json]` | Compares two streams' payloads frame by frame. A side is a recording id or folder, an `.m17s`, a `.c2` (8-byte frames, paired into stream payloads) or a `.bin` (16 bytes per stream frame). `--include-trailers` appends a recording's trailer frames after its last slot. JSON is the [compare](report.md#compare) result. Exit 0 on a whole match, 1 on a mismatch, 2 on an error |
-| `serve [--data DIR] [--port N]` | Runs the [daemon](../features/daemon/README.md): every configured link, recording, and the [HTTP API](api.md) on `127.0.0.1` (port from `http.port`, default 8770; `--port 0` picks a free one). Prints the address and a pairing link, writes `<data>/daemon.json`, and refuses (exit 2) while that file names a live process. Ctrl-C or SIGTERM stops it cleanly, exit 0 |
+| `serve [--data DIR] [--lan ADDRESS] [--port N] [--tls\|--no-tls]` | Runs the [daemon](../features/daemon/README.md): every configured link, recording, and the [HTTP API](api.md) on `127.0.0.1`, or on the one private address `--lan` names (else `http.bind`); wildcards, names, scoped IPv6 and public addresses are refused, exit 2 (port from `http.port`, default 8770; `--port 0` picks a free one). HTTPS by `http.tls` (`auto`: on for a LAN address) or `--tls`/`--no-tls`, with the bench's own CA ([LAN access](../features/lan-access/README.md)). Prints the address and a pairing link, writes `<data>/daemon.json`, and refuses (exit 2) while that file names a live process. Ctrl-C or SIGTERM stops it cleanly, exit 0 |
+| `token [--rotate [--yes]]` | Prints the pairing token. `--rotate` writes a new one (asking first unless `--yes`); paired browsers and scripts must pair again |
+| `pair [--json\|--no-qr]` | Prints the pairing link and a terminal QR code, for the running daemon's address (else the config's). JSON `{"url", "host", "port", "tls", "token"}`. Notes such as "LAN is off" go to stderr |
+| `tls show\|setup\|rotate-ca\|ca [-o FILE] [--der] [--json] [--yes]` | The bench CA: `show` changes nothing (exit 2 when there is none); `setup` makes the CA and server certificate if needed; `rotate-ca --yes` makes a new CA; `ca -o FILE [--der]` saves the CA certificate, PEM or DER. Prints the path, SHA-256 fingerprint and expiry; JSON `{"path", "fingerprint", "not_after", "written", "server": {"names", "not_after"}}` |
 | `reanalyse <id> \| --all [--json]` | Rebuilds the report, `payload.c2` and the WAVs from `packets.ndjson`; the previous report is kept as `report.prev.json`, the card's label, notes and tags are kept |
 
 ## Config
@@ -59,11 +62,12 @@ stderr.
  "capture": {"only_sources": [], "retention_days": null, "max_gb": null}, "codec": {"c2fx_cli": null, "libcodec2": "auto"},
  "links": [{"id": "m17-xxx-t", "kind": "client", "host": "<reflector>", "port": 17000, "module": "T",
             "capture": true, "enabled": true}],
- "http": {"bind": "127.0.0.1", "port": 8770}}
+ "http": {"bind": "127.0.0.1", "port": 8770, "tls": "auto"}}
 ```
 
 `links` and `http` are read by `serve`. A link `id` is 1-48 lower-case letters, digits, `.`, `_` or `-`; `kind` is
-`client`; `module` is one letter. `http.bind` is always `127.0.0.1` in this release. The daemon writes the file back
+`client`; `module` is one letter. `http.bind` is the listen address (`serve --lan` overrides it; the same rules apply) and `http.tls` is `auto`, `on`
+or `off`. The daemon writes the file back
 (atomically, mode 0600) when links change through the API.
 
 The callsign comes from `--callsign`, else `operator_callsign`; with neither, `capture` exits 2 with "set a callsign:
