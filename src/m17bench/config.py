@@ -5,6 +5,7 @@ A missing file gives the defaults. Keys this version does not know are kept and 
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
@@ -18,6 +19,7 @@ from m17bench.store.paths import default_data_dir
 _KNOWN = ("operator_callsign", "link_suffix", "data_dir", "capture", "codec", "links", "http")
 DEFAULT_REFLECTOR_PORT = 17000
 DEFAULT_HTTP_PORT = 8770
+TLS_SETTINGS = ("auto", "on", "off")
 
 
 class ConfigError(ValueError):
@@ -33,7 +35,20 @@ def _default_codec() -> dict:
 
 
 def _default_http() -> dict:
-    return {"bind": "127.0.0.1", "port": DEFAULT_HTTP_PORT}
+    return {"bind": "127.0.0.1", "port": DEFAULT_HTTP_PORT, "tls": "auto"}
+
+
+def resolve_tls(setting: str, bind: str) -> bool:
+    """Whether a listener on ``bind`` serves HTTPS: ``auto`` is on for a LAN address and off for loopback.
+
+    Lifted from the owner's mm9pdy-sdr-workbench (``workbench/config.py``, commit b0ceac0).
+    """
+    if setting != "auto":
+        return setting == "on"
+    try:
+        return not ipaddress.ip_address(bind).is_loopback
+    except ValueError:
+        return False
 
 
 _LINK_ID_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,47}")
@@ -150,6 +165,8 @@ def load_config(path: Path) -> Config:
             raise ConfigError(f"{path}: http.port must be a number from 0 to 65535")
         if not isinstance(config.http["bind"], str):
             raise ConfigError(f"{path}: http.bind must be an address")
+        if config.http["tls"] not in TLS_SETTINGS:
+            raise ConfigError(f"{path}: http.tls must be auto, on or off")
     return config
 
 

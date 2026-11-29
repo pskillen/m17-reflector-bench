@@ -230,3 +230,24 @@ def test_prune_through_the_api_and_offline(tmp_path: Path, capsys, subscribed) -
     code, [result] = run_json(capsys, bench.argv("recordings", "prune", "--json"))
     assert code == 0 and len(result["removed"]) == 1
     assert run_json(capsys, bench.argv("recordings", "ls", "--json")) == (0, [])
+
+
+def test_a_tls_daemon_answers_the_client_over_https_verified_by_its_ca(tmp_path: Path) -> None:
+    import httpx
+
+    from m17bench.server.runtime import read_daemon_json
+
+    bench = RunningDaemon(tmp_path, serve_args=("--tls",)).start()
+    try:
+        state = read_daemon_json(bench.data)
+        assert state["tls"] is True and state["ca"] == str(bench.data / "tls" / "ca.pem")
+        client = ApiClient.from_data_dir(bench.data)
+        assert client.base.startswith("https://127.0.0.1:")
+        assert client.get("/api/status")["links"][0]["id"] == "m17-tst"
+        token = (bench.data / "secret").read_text().strip()
+        with pytest.raises(httpx.HTTPError):  # no plain HTTP on the same port
+            httpx.get(f"http://127.0.0.1:{state['port']}/api/status", headers={"Authorization": f"Bearer {token}"})
+        with pytest.raises(httpx.ConnectError):  # the system trust store does not know the bench CA
+            httpx.get(f"https://127.0.0.1:{state['port']}/api/status")
+    finally:
+        bench.stop()

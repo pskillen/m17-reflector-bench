@@ -224,9 +224,16 @@ async def _event_stream(sub: Subscription) -> AsyncIterator[str]:
 
 
 def create_app(
-    daemon: Daemon, *, bind: str = "127.0.0.1", tokens: TokenSource | None = None, manage: bool = True
+    daemon: Daemon,
+    *,
+    bind: str = "127.0.0.1",
+    tokens: TokenSource | None = None,
+    manage: bool = True,
+    tls: bool = False,
+    port: int | None = None,
 ) -> FastAPI:
-    """The API for ``daemon``. With ``manage`` the app's lifespan starts and stops the daemon."""
+    """The API for ``daemon``. With ``manage`` the app's lifespan starts and stops the daemon. ``bind``, ``port`` and
+    ``tls`` describe the listener, for the Host check and the pairing link."""
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -248,6 +255,7 @@ def create_app(
         lifespan=lifespan,
     )
     app.state.daemon = daemon
+    app.state.bind, app.state.port, app.state.tls = bind, port, tls
     app.add_middleware(AuthMiddleware, bind=bind, tokens=tokens or TokenSource(daemon.data_dir))
 
     @app.exception_handler(DaemonError)

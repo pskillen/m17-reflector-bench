@@ -240,3 +240,22 @@ def test_a_second_serve_refuses_while_daemon_json_names_a_live_pid(tmp_path: Pat
     with pytest.raises(CliError, match="already running"):
         asyncio.run(run_serve(args))
     assert read_daemon_json(data)["pid"] == os.getpid()
+
+
+@pytest.mark.parametrize(
+    ("argv", "words"),
+    [
+        (["--lan", "0.0.0.0"], "every interface"),
+        (["--lan", "::"], "every interface"),
+        (["--lan", "*"], "every interface"),
+        (["--lan", "8.8.8.8"], "private LAN or loopback"),
+        (["--lan", "fe80::1%eth0"], "unscoped"),
+        (["--lan", "169.254.1.1", "--tls"], "only vouches for"),
+    ],
+)
+def test_serve_refuses_a_bad_listen_address(tmp_path: Path, argv: list[str], words: str) -> None:
+    data = tmp_path / "data"
+    args = build_parser().parse_args(["--config", str(tmp_path / "none.json"), "serve", "--data", str(data), *argv])
+    with pytest.raises(CliError, match=words):
+        asyncio.run(run_serve(args))
+    assert not (data / "daemon.json").exists()

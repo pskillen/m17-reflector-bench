@@ -10,7 +10,14 @@ readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
 license-files = ["LICENSE"]
-dependencies = ["fastapi", "uvicorn[standard]", "pydantic", "httpx"]
+dependencies = [
+    "fastapi",
+    "uvicorn[standard]",
+    "pydantic",
+    "httpx",
+    "cryptography>=50.0.2",
+    "segno>=1.6.6",
+]
 
 [project.optional-dependencies]
 dev = ["pytest", "ruff"]

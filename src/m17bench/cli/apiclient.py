@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import ssl
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -32,8 +33,12 @@ class ApiError(RuntimeError):
 
 
 class ApiClient:
-    def __init__(self, host: str, port: int, token: str, *, tls: bool = False) -> None:
-        self.host, self.port, self.tls = host, port, tls
+    """Bearer-token client. Over HTTPS (``tls``) it trusts only the bench's CA certificate ``ca``."""
+
+    def __init__(self, host: str, port: int, token: str, *, tls: bool = False, ca: Path | None = None) -> None:
+        self.host, self.port, self.tls, self.ca = host, port, tls, ca
+        if tls and ca is None:
+            raise ValueError("an HTTPS client needs the bench's CA certificate")
         authority = f"{authority_host(host)}:{port}"
         self.base = f"{'https' if tls else 'http'}://{authority}"
         self._headers = {"Host": authority, "Authorization": f"Bearer {token}"}
@@ -48,10 +53,20 @@ class ApiClient:
             token = TokenSource(Path(data_dir)).current()
         except SecretError as exc:
             raise ApiError(str(exc)) from None
-        return cls(state["host"], state["port"], token, tls=bool(state.get("tls")))
+        tls = bool(state.get("tls"))
+        ca = Path(state["ca"]) if isinstance(state.get("ca"), str) else Path(data_dir) / "tls" / "ca.pem"
+        return cls(state["host"], state["port"], token, tls=tls, ca=ca if tls else None)
+
+    def _verify(self) -> ssl.SSLContext | bool:
+        if not self.tls:
+            return True
+        try:
+            return ssl.create_default_context(cafile=str(self.ca))
+        except (OSError, ssl.SSLError) as exc:
+            raise ApiError(f"could not load the bench's CA certificate {self.ca}: {exc}") from None
 
     def _client(self, timeout: httpx.Timeout | float = TIMEOUT_S) -> httpx.Client:
-        return httpx.Client(base_url=self.base, headers=self._headers, timeout=timeout)
+        return httpx.Client(base_url=self.base, headers=self._headers, timeout=timeout, verify=self._verify())
 
     def request(self, method: str, path: str, *, params: dict | None = None, json_body: Any = None) -> httpx.Response:
         params = {k: v for k, v in (params or {}).items() if v is not None}

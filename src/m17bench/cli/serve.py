@@ -1,4 +1,5 @@
-"""``m17bench serve``: the daemon. One process owns every reflector link and serves the HTTP API on 127.0.0.1."""
+"""``m17bench serve``: the daemon. One process owns every reflector link and serves the HTTP API: on 127.0.0.1 by
+default, or on one private LAN address with ``--lan`` (HTTPS by default there, with the bench's own CA)."""
 
 from __future__ import annotations
 
@@ -14,23 +15,42 @@ from typing import TextIO
 
 import uvicorn
 
+from m17bench import tls as bench_tls
 from m17bench.cli._common import EXIT_OK, CliError, add_data_arg, config_of, data_dir_of, error
-from m17bench.config import DEFAULT_HTTP_PORT
+from m17bench.config import DEFAULT_HTTP_PORT, resolve_tls
 from m17bench.daemon import Daemon
 from m17bench.links.base import LinkTimers
 from m17bench.secret import SecretError, TokenSource
 from m17bench.server.app import create_app
-from m17bench.server.runtime import live_daemon, pairing_url, remove_daemon_json, write_daemon_json
+from m17bench.server.runtime import (
+    BindError,
+    authority_host,
+    bind_address,
+    live_daemon,
+    pairing_url,
+    remove_daemon_json,
+    write_daemon_json,
+)
 from m17bench.store.paths import default_config_path
 
-BIND = "127.0.0.1"  # loopback only until the LAN option arrives
 SHUTDOWN_GRACE_S = 3
 
 
 def register(subparsers: argparse._SubParsersAction) -> None:
     p = subparsers.add_parser("serve", help="run the daemon: every configured link, recording, and the HTTP API")
     add_data_arg(p)
-    p.add_argument("--port", type=int, help="HTTP port on 127.0.0.1 (default: http.port in config, else 8770)")
+    p.add_argument(
+        "--lan",
+        metavar="ADDRESS",
+        help="listen on one numeric private LAN (or loopback) address instead of http.bind; never every interface",
+    )
+    p.add_argument("--port", type=int, help=f"HTTP port (default: http.port in config, else {DEFAULT_HTTP_PORT})")
+    p.add_argument(
+        "--tls",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="serve HTTPS with the bench's own CA (default: http.tls in config, auto: on for a LAN address)",
+    )
     p.set_defaults(func=cmd_serve)
 
 
@@ -49,14 +69,14 @@ class _Server(uvicorn.Server):
         yield
 
 
-def _listen(port: int) -> socket.socket:
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+def _listen(host: str, port: int) -> socket.socket:
+    sock = socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET, socket.SOCK_STREAM)
     try:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        sock.bind((BIND, port))
+        sock.bind((host, port))
     except OSError as exc:
         sock.close()
-        raise CliError(f"could not listen on {BIND}:{port}: {exc.strerror or exc}") from None
+        raise CliError(f"could not listen on {authority_host(host)}:{port}: {exc.strerror or exc}") from None
     return sock
 
 
@@ -85,16 +105,32 @@ async def run_serve(
     except SecretError as exc:
         raise CliError(str(exc)) from None
 
+    try:
+        bind = str(bind_address(args.lan if args.lan is not None else str(cfg.http.get("bind", "127.0.0.1"))))
+    except BindError as exc:
+        raise CliError(str(exc)) from None
+    secure = args.tls if args.tls is not None else resolve_tls(str(cfg.http.get("tls", "auto")), bind)
+    files = None
+    if secure:
+        try:
+            files = bench_tls.ensure(data_dir, bind)
+        except (bench_tls.TlsError, OSError) as exc:
+            raise CliError(str(exc)) from None
+
     port = args.port if args.port is not None else int(cfg.http.get("port", DEFAULT_HTTP_PORT))
-    sock = _listen(port)
+    if not 0 <= port <= 65535:
+        raise CliError("--port must be a number from 0 to 65535")
+    sock = _listen(bind, port)
     port = sock.getsockname()[1]
     daemon = Daemon(cfg, config_path=config_path, data_dir=data_dir, timers=timers)
-    app = create_app(daemon, bind=BIND, tokens=tokens)
+    app = create_app(daemon, bind=bind, tokens=tokens, tls=secure, port=port)
     server = _Server(
         uvicorn.Config(
             app,
-            host=BIND,
+            host=bind,
             port=port,
+            ssl_certfile=str(files.cert) if files else None,
+            ssl_keyfile=str(files.key) if files else None,
             workers=1,
             proxy_headers=False,
             access_log=False,
@@ -120,9 +156,14 @@ async def run_serve(
         if task.done():
             task.result()  # raise what stopped the server before it started
             raise CliError("the HTTP server did not start")
-        write_daemon_json(data_dir, BIND, port, started_utc=daemon.started_utc)
-        print(f"m17bench serving on http://{BIND}:{port}", file=out, flush=True)
-        print(f"pair a browser: {pairing_url(BIND, port, token)}", file=out, flush=True)
+        write_daemon_json(
+            data_dir, bind, port, tls=secure, ca=files.ca if files else None, started_utc=daemon.started_utc
+        )
+        scheme = "https" if secure else "http"
+        print(f"m17bench serving on {scheme}://{authority_host(bind)}:{port}", file=out, flush=True)
+        if files:
+            print(f"CA certificate (install it on the phone): {files.ca}", file=out, flush=True)
+        print(f"pair a browser: {pairing_url(bind, port, token, tls=secure)}", file=out, flush=True)
         await asyncio.wait({task, stopper}, return_when=asyncio.FIRST_COMPLETED)
     finally:
         daemon.events.close()  # end the event streams so the server can close their connections

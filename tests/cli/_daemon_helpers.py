@@ -27,7 +27,8 @@ def until(predicate: Callable[[], object], timeout: float = 5.0) -> None:
 
 
 class RunningDaemon:
-    def __init__(self, tmp_path: Path, **link) -> None:
+    def __init__(self, tmp_path: Path, *, serve_args: tuple[str, ...] = (), **link) -> None:
+        self.serve_args = serve_args
         self.data = tmp_path / "data"
         self.config = tmp_path / "config.json"
         self.fake = FakeReflector()
@@ -42,7 +43,7 @@ class RunningDaemon:
         host, self.fake_port = await self.fake.start()
         write_config(self.config, self.data, host, self.fake_port, **self.link)
         args = build_parser().parse_args(
-            ["--config", str(self.config), "serve", "--data", str(self.data), "--port", "0"]
+            ["--config", str(self.config), "serve", "--data", str(self.data), "--port", "0", *self.serve_args]
         )
         self.loop, self._stop = asyncio.get_running_loop(), asyncio.Event()
         try:
