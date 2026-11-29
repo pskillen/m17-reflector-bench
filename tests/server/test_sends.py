@@ -282,3 +282,48 @@ def test_disarm_mid_send_stops_it_and_the_link_listens_again(tmp_path: Path) -> 
             assert (await c.get("/api/status")).json()["tx"]["state"] == "disarmed"
 
     run(body())
+
+
+SLOW = TxLimits(spacing_s=0.3, busy_quiet_s=0.2, busy_wait_s=6.0)
+
+
+async def _queue_behind_a_talker(bench: Bench, c: httpx.AsyncClient) -> tuple[asyncio.Task, str]:
+    """Someone else is talking on the module (about 3 s); a send is queued behind it and is waiting for it."""
+    await armed(c)
+    talking = asyncio.create_task(bench.fake.send_to_clients("T", datagrams(0x0BB0), 0.04))
+    await wait_until(lambda: _busy(bench))
+    r = await c.post("/api/sends", json={"clip": CLIP})
+    assert r.status_code == 202
+    await wait_until(lambda: any(e.get("state") == "waiting_for_module" for e in bench.events))
+    assert (await c.get("/api/status")).json()["tx"]["state"] == "waiting_for_module"
+    return talking, r.json()["send"]
+
+
+def test_stop_cancels_a_send_waiting_for_the_module(tmp_path: Path) -> None:
+    async def body() -> None:
+        async with serving(tmp_path, limits=SLOW) as (bench, c):
+            talking, send = await _queue_behind_a_talker(bench, c)
+            assert (await c.post("/api/tx/stop")).status_code == 200
+            done = await bench.until_finished(send, timeout=2.0)
+            assert done["outcome"] == "stopped" and done["recordings"] == []
+            await talking  # the module goes quiet; the cancelled send must not wake up and go out
+            await asyncio.sleep(0.8)
+            assert bench.fake.streams() == []
+            tx = (await c.get("/api/status")).json()["tx"]
+            assert tx["state"] == "armed" and tx["armed"] is True
+
+    run(body())
+
+
+def test_disarm_cancels_a_send_waiting_for_the_module(tmp_path: Path) -> None:
+    async def body() -> None:
+        async with serving(tmp_path, limits=SLOW) as (bench, c):
+            talking, send = await _queue_behind_a_talker(bench, c)
+            assert (await c.post("/api/tx/disarm")).status_code == 200
+            done = await bench.until_finished(send, timeout=2.0)
+            assert done["outcome"] in ("stopped", "refused") and done["recordings"] == []
+            await talking
+            await asyncio.sleep(0.8)
+            assert bench.fake.streams() == []
+
+    run(body())

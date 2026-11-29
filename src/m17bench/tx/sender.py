@@ -24,7 +24,7 @@ from m17bench.protocol.packets import FN_LAST, FN_MASK, PAYLOAD_LEN, StreamPacke
 from m17bench.store.clips import payloads_from_stream
 from m17bench.store.recordings import Derive, RecordingStore
 from m17bench.streams.assembler import Arrival, Received, Stream
-from m17bench.tx.guard import FRAME_S, Guard, Refusal, Target
+from m17bench.tx.guard import FRAME_S, Guard, Refusal, Target, WaitCancelled
 
 log = logging.getLogger(__name__)
 
@@ -162,6 +162,9 @@ class Sender:
         }
         try:
             permit = await self.guard.acquire(target, frames=len(payloads), sid=sid, callsign=callsign, send_id=send_id)
+        except WaitCancelled:
+            result.update(outcome="stopped")
+            return result
         except Refusal as exc:
             result.update(refusal=exc.code, error=str(exc))
             return result

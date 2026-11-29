@@ -15,6 +15,7 @@ from m17bench.protocol.address import encode_callsign
 from m17bench.protocol.lsd import VOICE_3200, Lsd
 from m17bench.protocol.packets import FN_LAST, PacketModePacket, StreamPacket
 from m17bench.tx import REFUSAL_CODES, Guard, Permit, Refusal, Target, TxLimits, TxState
+from m17bench.tx.guard import WaitCancelled
 
 CALL = "N0CALL"
 SID = 0x1234
@@ -141,6 +142,7 @@ def test_disarmed_before_arm_and_after_expiry(bench: Bench) -> None:
     bench.guard.arm(minutes=1)
     assert bench.guard.check(bench.target(), frames=25) == CALL
     bench.clock.advance(61)
+    refused("disarmed", bench.guard.check, bench.target(), frames=25)  # the clock alone, before any tick
     bench.guard.tick()
     assert bench.guard.state()["armed"] is False
     refused("disarmed", bench.guard.check, bench.target(), frames=25)
@@ -307,6 +309,61 @@ def test_busy_sending_while_waiting(bench: Bench) -> None:
 
     bench.guard._sleep = yielding_sleep
     asyncio.run(body())
+
+
+def _while_waiting(bench: Bench, act, expect) -> None:
+    """Start an acquire that waits (module busy), run ``act`` once it waits, and let ``expect`` judge the result."""
+
+    async def yielding_sleep(seconds: float) -> None:
+        bench.clock.now += seconds
+        await asyncio.sleep(0)
+
+    async def body() -> None:
+        first = asyncio.ensure_future(bench.guard.acquire(bench.target(), frames=25, sid=SID, send_id="s1"))
+        await asyncio.sleep(0)
+        assert bench.guard.state()["state"] == "waiting_for_module"
+        act()
+        bench.open_stream = False  # the module frees up; a cancelled or refused wait must not take a permit
+        with pytest.raises(BaseException) as info:
+            await first
+        expect(info.value)
+        assert bench.guard.state()["current"] is None and bench.transport.sent == []
+
+    bench.guard._sleep = yielding_sleep
+    bench.open_stream = True
+    asyncio.run(body())
+
+
+def test_stop_while_waiting_cancels_the_acquire(bench: Bench) -> None:
+    bench.guard.arm()
+
+    def expect(exc: BaseException) -> None:
+        assert isinstance(exc, WaitCancelled)
+
+    def act() -> None:
+        assert bench.guard.stop() is True
+
+    _while_waiting(bench, act, expect)
+    assert bench.guard.stop() is False  # nothing is waiting or sending any more
+    assert bench.acquire(send_id="s2").id == "s2"  # and the cancel did not stick
+
+
+def test_disarm_while_waiting_refuses_the_acquire(bench: Bench) -> None:
+    bench.guard.arm()
+
+    def expect(exc: BaseException) -> None:
+        assert isinstance(exc, Refusal) and exc.code == "disarmed"
+
+    _while_waiting(bench, bench.guard.disarm, expect)
+
+
+def test_expiry_while_waiting_refuses_the_acquire(bench: Bench) -> None:
+    bench.guard.arm(minutes=1)
+
+    def expect(exc: BaseException) -> None:
+        assert isinstance(exc, Refusal) and exc.code == "disarmed"
+
+    _while_waiting(bench, lambda: bench.clock.advance(61), expect)
 
 
 def test_link_not_ready(bench: Bench) -> None:

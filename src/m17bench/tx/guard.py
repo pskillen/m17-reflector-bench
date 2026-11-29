@@ -53,6 +53,10 @@ class Refusal(Exception):
         self.code = code
 
 
+class WaitCancelled(Exception):
+    """``Guard.stop`` ended a send that was still waiting for the module: nothing was sent."""
+
+
 class TxState(StrEnum):
     DISARMED = "disarmed"
     ARMED = "armed"
@@ -141,6 +145,7 @@ class Guard:
         self._armed_until_utc: str | None = None
         self._current: Permit | None = None
         self._waiting: str | None = None  # the send id waiting for its module or link
+        self._wait_cancelled = False  # ``stop`` was asked while waiting
         self._started: float | None = None
         self._last_end: float | None = None
         self._history: list[_Sent] = []
@@ -228,11 +233,14 @@ class Guard:
         """``check``, then wait up to ``busy_wait_s`` for the module to be quiet and the link to be ready."""
         call = self.check(target, frames=frames, callsign=callsign)
         self._waiting = send_id
+        self._wait_cancelled = False
         self._emit()
         try:
             deadline = self._clock() + self.limits.busy_wait_s
             while True:
                 now = self._clock()
+                if self._wait_cancelled:
+                    raise WaitCancelled("stopped while waiting for the module: nothing was sent")
                 self._require_armed(now)
                 free = self._module_free(target, now)
                 ready = target.endpoint() is not None
@@ -349,7 +357,12 @@ class Guard:
         return self.state()
 
     def stop(self) -> bool:
-        """Ask the current stream to end within one frame. False when nothing is being sent."""
+        """Ask the current stream to end within one frame, or cancel a send still waiting for the module (it then
+        sends nothing). False when nothing is being sent or waiting."""
+        if self._current is None and self._waiting is not None:
+            self._wait_cancelled = True
+            self._emit()
+            return True
         if self._current is None or self._current.released or self._current.ended:
             return False
         self._current.stopping = True

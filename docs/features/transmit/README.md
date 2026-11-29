@@ -35,7 +35,7 @@ release, and any packet-mode (`M17P`) datagram (no packet mode in this version).
 | -------------------- | ------------------------------------------------------------------ |
 | `disarmed`           | Nothing may be sent. Every start of the bench is disarmed          |
 | `armed`              | A send may start                                                   |
-| `waiting_for_module` | A send passed its checks and waits for a quiet module and a ready link |
+| `waiting_for_module` | A send passed its checks and waits for a quiet module and a ready link; `stop()` or `disarm()` cancels it and nothing is sent |
 | `transmitting`       | A permit is out; `stop()` or `disarm()` ends the stream within one frame |
 | `cooling_down`       | Our last stream ended less than 5 s ago                            |
 
@@ -51,7 +51,7 @@ The daemon builds one guard (`Daemon.guard`) from the config's `tx` block and th
 `POST /api/tx/arm`; arming needs a valid `operator_callsign` (else refused `no_callsign` or `bad_callsign`) and a
 window of 1 to 240 minutes (else a usage error: 400, exit 2). `--public-ok` / `public_ok` adds reflector hosts to
 `tx.public_ok` and saves the config. `disarm` ends the window now; `stop` ends the stream being sent within one frame
-and leaves sending armed.
+and leaves sending armed. A send still waiting for a quiet module is cancelled by `stop` (it ends `stopped`, with nothing sent) or `disarm`.
 
 While armed, every running link is in **talk mode**: it sends `DISC`, then relinks with `CONN` only (mode `talk`); a
 `conn-fallback` link only changes its mode. A link started while armed starts in talk mode. When the guard disarms
