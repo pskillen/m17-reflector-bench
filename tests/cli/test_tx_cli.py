@@ -1,0 +1,54 @@
+"""``arm``, ``disarm`` and ``stop`` against a daemon on 127.0.0.1 port 0 and a loopback fake reflector."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from cli._daemon_helpers import RunningDaemon, until
+
+from m17bench.cli import main
+from m17bench.cli._common import EXIT_OK, EXIT_REFUSED
+
+
+@pytest.fixture(autouse=True)
+def no_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    monkeypatch.delenv("M17BENCH_C2FX_CLI", raising=False)
+
+
+def test_arm_disarm_and_stop(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    bench = RunningDaemon(tmp_path).start()
+    try:
+        capsys.readouterr()
+        assert main(bench.argv("arm", "--minutes", "2", "--json")) == EXIT_OK
+        state = json.loads(capsys.readouterr().out)
+        assert state["state"] == "armed" and state["remaining_s"] == 120.0
+        until(lambda: any(kind == "CONN" for kind, _, _ in bench.fake.clients.values()))
+        assert main(bench.argv("stop")) == EXIT_OK
+        assert capsys.readouterr().out.startswith("sending armed")
+        assert main(bench.argv("disarm")) == EXIT_OK
+        assert capsys.readouterr().out.strip() == "sending disarmed"
+        until(lambda: any(kind == "LSTN" for kind, _, _ in bench.fake.clients.values()))
+        assert main(bench.argv("arm", "--minutes", "0")) == 2
+        assert "1 to 240" in capsys.readouterr().err
+    finally:
+        bench.stop()
+    assert not {d[:4] for d, _ in bench.fake.received} & {b"M17 ", b"M17P"}
+
+
+def test_arm_with_no_callsign_exits_3(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    bench = RunningDaemon(tmp_path, top={"operator_callsign": None}, linked=False).start()
+    try:
+        capsys.readouterr()
+        assert main(bench.argv("arm")) == EXIT_REFUSED
+        err = capsys.readouterr().err
+        assert err.startswith("m17bench: refused (no_callsign): ")
+        assert main(bench.argv("arm", "--json")) == EXIT_REFUSED
+        out = json.loads(capsys.readouterr().out)
+        assert out["refusal"] == "no_callsign" and out["error"]
+    finally:
+        bench.stop()
+    assert bench.fake.count(b"CONN") == 0

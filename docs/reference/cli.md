@@ -11,10 +11,11 @@ file gives the defaults. Every command that touches recordings takes `--data DIR
 | 0 | Done |
 | 1 | A negative answer: `report` of a recording that is not whole, `compare` of streams that differ, `wait` that timed out |
 | 2 | An error: bad arguments, no callsign, an unknown recording or link, a refused link, no daemon for a daemon command |
+| 3 | The transmit guard refused (`arm`, and later sends): stderr says `m17bench: refused (<code>): <words>`; with `--json` stdout has `{"refusal": code, "error": words}` |
 
 ## Daemon or store
 
-`status`, `link`, `capture on|off`, `wait` and `watch` talk to the running [daemon](../features/daemon/README.md),
+`status`, `link`, `capture on|off`, `wait`, `watch`, `arm`, `disarm` and `stop` talk to the running [daemon](../features/daemon/README.md),
 found through `<data>/daemon.json` and the token in `<data>/secret`. With no daemon they exit 2 with "the daemon is
 not running: start it with `m17bench serve`". The `recordings` commands and `report <id>` go through the daemon's
 [API](api.md) when one is running on the data dir (so the web view and `watch` see changes), and read the store
@@ -39,11 +40,14 @@ stderr.
 | `recordings report <id> [--json]` | As `report <id>`: the report in words or JSON; exit 1 when not whole |
 | `recordings files <id> [--get NAME [-o PATH]] [--json]` | Lists the recording's files (`packets.ndjson`, `payload.c2`, the WAVs, `report.json`, `recording.json`); JSON `{"id", "files": [...]}`. `--get` copies one out (default: `NAME` in the current folder); JSON `{"id", "file", "path"}` |
 | `recordings prune [--dry-run] [--json]` | Applies [retention](../features/capture/README.md#retention) now: deletes recordings older than `capture.retention_days`, then the oldest until the tree fits `capture.max_gb`, never a labelled or tagged one. One `removed <id>` line each (`would remove` with `--dry-run`); JSON `{"removed": [id, ...], "dry_run": bool}` |
-| `status [--json]` | The daemon: version, operator, decoders, recording count and one line per link (`id  host:port module M  state  recording`). JSON is the `GET /api/status` object |
+| `status [--json]` | The daemon: version, operator, decoders, recording count, the sending state and one line per link (`id  host:port module M  state  recording`). JSON is the `GET /api/status` object |
 | `link add --host H --module T [--port 17000] [--id ID] [--no-capture] [--json]` | Adds a link to the daemon (saved to the config) and starts it. `--id` defaults to `<host>-<module>` in lower case. JSON is the [link object](api.md#routes) |
 | `link rm\|up\|down <id> [--json]` | Removes, starts or stops a link. `up`/`down` do not change `enabled` in the config. JSON: the link object, or `{"removed": id}` for `rm` |
 | `capture on\|off [--link ID] [--json]` | Turns recording on or off for one link, or every link without `--link`; saved as each link's `capture`. One line (or link object) per link |
 | `wait --stream [--from CALL] [--link ID] [--timeout 60] [--json]` | Waits for the next stream the daemon **records** that matches (source callsign, any case; link id), then prints its report in words or JSON. Exit 0, or 1 when the timeout passes. Subscribe first, then transmit: a stream that closed before `wait` started is not seen |
+| `arm [--minutes M] [--public-ok HOST ...] [--json]` | Arms sending for `M` minutes (1-240, default `tx.arm_minutes`; out of range exits 2); the daemon's links relink in [talk mode](../features/transmit/README.md#arming-and-talk-mode). `--public-ok` adds reflector hosts off the LAN to `tx.public_ok` (saved). Prints `sending armed  until <UTC> (<s> s)  as <CALL>`; JSON is the [tx state](api.md#routes). No usable operator callsign: exit 3 (`no_callsign`, `bad_callsign`) |
+| `disarm [--json]` | Disarms now; links go back to listening. Prints `sending disarmed`, or the tx state as JSON |
+| `stop [--json]` | Ends the stream being sent within one frame; sending stays armed. Prints the tx state line or JSON |
 | `watch [--types a,b]` | Prints every daemon event as one JSON object per line until Ctrl-C (exit 0). Types are those of the [event stream](../features/daemon/README.md#events) |
 | `import <file\|dir> [--module T] [--json]` | Imports `.m17s` files; prints one line (or one `recording` event) per recording. Each gets the WAVs `capture` would give it |
 | `decoders [--json]` | Lists the [codec](../features/codecs/README.md) backends, `c2fx` then `libcodec2`; with `--json` one `{"name", "found", "version", "path", "why_not"}` per line |

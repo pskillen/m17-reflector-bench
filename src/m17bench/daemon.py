@@ -2,7 +2,8 @@
 
 ``LinkRuntime`` is one link with its assembler and tick task, shared with the foreground ``capture`` command.
 ``EventHub`` fans events out to subscribers (the API's Server-Sent Events). ``Daemon`` holds the runtimes, the
-recording store and the config, and saves link changes back to the config file.
+recording store, the transmit guard and the config, and saves link and ``tx.public_ok`` changes back to the config
+file. While the guard is armed every running link is in talk mode (``CONN``); disarmed, links listen.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from m17bench.protocol.packets import FN_LAST, StreamPacket, classify
 from m17bench.store.recordings import Derive, Recording, RecordingStore
 from m17bench.streams.analysis import analyse
 from m17bench.streams.assembler import Arrival, Assembler, Stream
+from m17bench.tx.guard import Guard, Target, TxLimits
 
 log = logging.getLogger(__name__)
 
@@ -32,7 +34,15 @@ TICK_S = 0.2
 PROGRESS_EVERY_NS = 250_000_000  # at most four stream_progress events per second per stream
 QUEUE_SIZE = 256
 EVENT_TYPES = frozenset(
-    {"link_status", "stream_open", "stream_progress", "stream_close", "recording_changed", "recording_deleted"}
+    {
+        "link_status",
+        "stream_open",
+        "stream_progress",
+        "stream_close",
+        "recording_changed",
+        "recording_deleted",
+        "tx_state",
+    }
 )
 LINK_CHANGEABLE = ("module", "capture", "enabled", "lstn_fallback")
 PRUNE_EVERY_S = 3600.0
@@ -167,6 +177,8 @@ class LinkRuntime:
         timers: LinkTimers | None = None,
         on_recording: Callable[[Recording], None] | None = None,
         on_status: Callable[[LinkStatus], None] | None = None,
+        talk: Callable[[], bool] | None = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.cfg_entry = {"lstn_fallback": True, **link_cfg}
         self.cfg = cfg
@@ -176,6 +188,9 @@ class LinkRuntime:
         self.timers = timers
         self.on_recording = on_recording
         self.on_status = on_status
+        self.talk = talk or (lambda: False)  # start in talk mode (sending armed)?
+        self.clock = clock  # the guard's clock, for ``last_heard``
+        self.last_heard: float | None = None  # clock() at the last stream datagram on this module
         self.capture = bool(link_cfg.get("capture", True))
         self.link: ClientLink | None = None
         self.assembler: Assembler | None = None
@@ -228,6 +243,7 @@ class LinkRuntime:
             on_status=self._on_status,
             **kwargs,
         )
+        await self.link.set_talk(self.talk())
         await self.link.start()
         self._tick = asyncio.create_task(self._tick_loop(), name=f"tick-{self.id}")
 
@@ -274,6 +290,18 @@ class LinkRuntime:
             "active_streams": active,
         }
 
+    def target(self) -> Target:
+        """This link as the transmit guard's ``Target``; its endpoint exists only while linked in talk mode."""
+        link, assembler = self.link, self.assembler
+        return Target(
+            link_id=self.id,
+            module=self.module,
+            host=self.cfg_entry["host"],
+            address=link.status().peer_address if link is not None else None,
+            endpoint=link._tx_endpoint if link is not None else (lambda: None),
+            activity=lambda: (bool(assembler is not None and assembler.active()), self.last_heard),
+        )
+
     # -- callbacks ----------------------------------------------------------------------------------------------
 
     def _on_status(self, status: LinkStatus) -> None:
@@ -285,6 +313,7 @@ class LinkRuntime:
         packet = classify(data)
         if not isinstance(packet, StreamPacket) or self.assembler is None:
             return
+        self.last_heard = self.clock()
         out = self.assembler.feed(Arrival(data, peer, t_mono_ns, t_utc_ns), packet)
         self._closed(out.closed)
         if out.opened is not None:
@@ -398,6 +427,8 @@ class Daemon:
         data_dir: Path | None = None,
         decoders: list[Decoder] | None = None,
         timers: LinkTimers | None = None,
+        tx_limits: TxLimits | None = None,
+        tx_clock: Callable[[], float] | None = None,
     ) -> None:
         self.cfg = cfg
         self.config_path = None if config_path is None else Path(config_path)
@@ -410,6 +441,17 @@ class Daemon:
         self.started_utc: str | None = None
         self.runtimes: dict[str, LinkRuntime] = {}
         self._pruner: asyncio.Task | None = None
+        self._tx_ticker: asyncio.Task | None = None
+        self.tx_clock = tx_clock or time.monotonic
+        self.talk = False  # the mode every running link is in (or moving to)
+        self._stopping = False
+        self.guard = Guard(
+            cfg.tx,
+            operator=lambda: self.cfg.operator_callsign,
+            limits=tx_limits or TxLimits(),
+            clock=self.tx_clock,
+            on_change=self._tx_changed,
+        )
 
     def _runtime(self, link_cfg: dict) -> LinkRuntime:
         return LinkRuntime(
@@ -420,13 +462,60 @@ class Daemon:
             derive=self.derive,
             timers=self.timers,
             on_recording=lambda rec: self.events.publish({"type": "recording_changed", "id": rec.id, "card": rec.card}),
+            talk=lambda: self.talk,
+            clock=self.tx_clock,
         )
+
+    # -- sending --------------------------------------------------------------------------------------------------
+
+    def _tx_changed(self, state: dict) -> None:
+        """The guard's ``on_change``: announce the state; put the links in talk mode while armed, listen otherwise."""
+        self.events.publish({"type": "tx_state", **state})
+        if self._stopping:  # the links are disconnecting: no relinking to listen on the way out
+            self.talk = False
+            return
+        talk = bool(state["armed"])
+        if talk == self.talk:
+            return
+        self.talk = talk
+        for runtime in self.runtimes.values():
+            if runtime.link is not None:
+                with contextlib.suppress(RuntimeError):  # no running loop: nothing is linked either
+                    asyncio.get_running_loop().create_task(runtime.link.set_talk(talk))
+
+    async def arm(self, minutes: float | None = None, public_ok: list[str] | None = None) -> dict:
+        """Arm sending; ``public_ok`` hosts are added to ``tx.public_ok`` and saved. Raises ``Refusal``."""
+        try:
+            self.guard.arm(minutes)
+        except ValueError as exc:
+            raise DaemonError(str(exc), 400) from None
+        hosts = [h.strip() for h in public_ok or [] if h and h.strip()]
+        known = {str(h).strip().lower() for h in self.cfg.tx.get("public_ok", [])}
+        added = [h for h in dict.fromkeys(hosts) if h.lower() not in known]
+        if added:
+            self.cfg.tx["public_ok"] = [*self.cfg.tx.get("public_ok", []), *added]
+            self._save()
+        return self.guard.state()
+
+    async def disarm(self) -> dict:
+        return self.guard.disarm()
+
+    async def stop_tx(self) -> dict:
+        self.guard.stop()
+        return self.guard.state()
+
+    async def _tx_tick_loop(self) -> None:
+        while True:
+            await asyncio.sleep(TICK_S)
+            self.guard.tick()
 
     # -- life -----------------------------------------------------------------------------------------------------
 
     async def start(self) -> None:
         """Make a runtime per configured link and start the enabled ones. A link that cannot start keeps its error."""
         self.started_utc = utc_now()
+        self._stopping = False
+        self._tx_ticker = asyncio.get_running_loop().create_task(self._tx_tick_loop(), name="tx-tick")
         await self.prune()
         self._pruner = asyncio.get_running_loop().create_task(self._prune_loop(), name="prune")
         for link_cfg in self.cfg.links:
@@ -442,6 +531,13 @@ class Daemon:
             with contextlib.suppress(asyncio.CancelledError):
                 await self._pruner
             self._pruner = None
+        if self._tx_ticker is not None:
+            self._tx_ticker.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._tx_ticker
+            self._tx_ticker = None
+        self._stopping = True
+        self.guard.disarm()
         await asyncio.gather(*(r.stop() for r in self.runtimes.values()), return_exceptions=True)
 
     async def prune(self, *, dry_run: bool = False) -> list[str]:
@@ -475,6 +571,7 @@ class Daemon:
             "links": self.links(),
             "decoders": describe(self.cfg),
             "recordings": len(self.store.list()),
+            "tx": self.guard.state(),
         }
 
     # -- links ----------------------------------------------------------------------------------------------------

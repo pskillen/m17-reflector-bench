@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
 import threading
 import time
 from collections.abc import Callable
@@ -27,8 +28,13 @@ def until(predicate: Callable[[], object], timeout: float = 5.0) -> None:
 
 
 class RunningDaemon:
-    def __init__(self, tmp_path: Path, *, serve_args: tuple[str, ...] = (), **link) -> None:
+    def __init__(
+        self, tmp_path: Path, *, serve_args: tuple[str, ...] = (), top: dict | None = None, linked: bool = True, **link
+    ) -> None:
+        """``top`` overrides top-level config keys (a value of None removes the key); ``linked`` waits for the link."""
         self.serve_args = serve_args
+        self.top = top or {}
+        self.linked = linked
         self.data = tmp_path / "data"
         self.config = tmp_path / "config.json"
         self.fake = FakeReflector()
@@ -42,6 +48,10 @@ class RunningDaemon:
     async def _main(self) -> None:
         host, self.fake_port = await self.fake.start()
         write_config(self.config, self.data, host, self.fake_port, **self.link)
+        if self.top:
+            raw = json.loads(self.config.read_text())
+            raw.update(self.top)
+            self.config.write_text(json.dumps({k: v for k, v in raw.items() if v is not None}))
         args = build_parser().parse_args(
             ["--config", str(self.config), "serve", "--data", str(self.data), "--port", "0", *self.serve_args]
         )
@@ -57,7 +67,8 @@ class RunningDaemon:
         self._thread.start()
         until(lambda: read_daemon_json(self.data) is not None or not self._thread.is_alive())
         assert read_daemon_json(self.data) is not None, self.result
-        until(lambda: self.fake.clients)
+        if self.linked:
+            until(lambda: self.fake.clients)
         return self
 
     def argv(self, *words: str) -> list[str]:

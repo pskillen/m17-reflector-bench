@@ -24,6 +24,7 @@ from m17bench.secret import SecretError, TokenSource, rotate_token
 from m17bench.server.auth import AuthMiddleware
 from m17bench.server.runtime import pairing_url
 from m17bench.store.paths import PathError, inside
+from m17bench.tx.guard import Refusal
 from m17bench.version import __version__
 
 log = logging.getLogger(__name__)
@@ -44,6 +45,11 @@ _FILE_NAME_RE = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}")
 
 class ApiError(BaseModel):
     error: str
+
+
+class RefusalOut(BaseModel):
+    error: str
+    refusal: str = Field(description="the refusal code: one of m17bench.tx.REFUSAL_CODES, or bad_packet")
 
 
 class LinkStatusOut(BaseModel):
@@ -124,6 +130,39 @@ class DecoderOut(BaseModel):
     why_not: str | None
 
 
+class TxCurrent(BaseModel):
+    id: str
+    link_id: str
+    module: str
+    callsign: str
+    sid: int
+    max_frames: int
+    sent: int
+    stopping: bool
+
+
+class TxStateOut(BaseModel):
+    """The transmit guard's state; the ``tx_state`` event carries the same keys."""
+
+    model_config = ConfigDict(extra="allow")
+
+    state: str = Field(description="disarmed | armed | waiting_for_module | transmitting | cooling_down")
+    armed: bool
+    armed_until_utc: str | None
+    remaining_s: float
+    callsign: str | None
+    current: TxCurrent | None
+    limits: dict[str, Any]
+    public_ok: list[str]
+
+
+class ArmIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    minutes: float | None = Field(None, description="1 to 240; default tx.arm_minutes")
+    public_ok: list[str] | None = Field(None, description="reflector hosts to add to tx.public_ok (saved)")
+
+
 class StatusOut(BaseModel):
     version: str
     operator_callsign: str | None
@@ -131,6 +170,7 @@ class StatusOut(BaseModel):
     links: list[LinkOut]
     decoders: list[DecoderOut]
     recordings: int
+    tx: TxStateOut
 
 
 class Card(BaseModel):
@@ -200,6 +240,7 @@ class RecordingPatch(BaseModel):
 
 
 ERRORS: dict[int | str, dict[str, Any]] = {code: {"model": ApiError} for code in (400, 401, 403, 404, 409, 503)}
+TX_ERRORS: dict[int | str, dict[str, Any]] = {**ERRORS, 409: {"model": RefusalOut}}
 
 
 # -- helpers ------------------------------------------------------------------------------------------------------
@@ -280,6 +321,10 @@ def create_app(
     async def daemon_error(request: Request, exc: DaemonError) -> JSONResponse:
         return _error(str(exc), exc.status)
 
+    @app.exception_handler(Refusal)
+    async def refusal(request: Request, exc: Refusal) -> JSONResponse:
+        return JSONResponse({"error": str(exc), "refusal": exc.code}, status_code=409)
+
     @app.exception_handler(RequestValidationError)
     async def bad_request(request: Request, exc: RequestValidationError) -> JSONResponse:
         problems = []
@@ -334,6 +379,21 @@ def create_app(
     @app.put("/api/links/{link_id}/capture", response_model=LinkOut, responses=ERRORS)
     async def link_capture(link_id: str, body: CaptureIn) -> dict:
         return await daemon.set_capture(link_id, body.on)
+
+    # -- sending --------------------------------------------------------------------------------------------------
+
+    @app.post("/api/tx/arm", response_model=TxStateOut, responses=TX_ERRORS)
+    async def tx_arm(body: ArmIn | None = None) -> dict:
+        body = body or ArmIn()
+        return await daemon.arm(body.minutes, body.public_ok)
+
+    @app.post("/api/tx/disarm", response_model=TxStateOut, responses=TX_ERRORS)
+    async def tx_disarm() -> dict:
+        return await daemon.disarm()
+
+    @app.post("/api/tx/stop", response_model=TxStateOut, responses=TX_ERRORS)
+    async def tx_stop() -> dict:
+        return await daemon.stop_tx()
 
     # -- recordings -----------------------------------------------------------------------------------------------
 

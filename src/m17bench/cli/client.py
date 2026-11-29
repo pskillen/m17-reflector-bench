@@ -105,6 +105,10 @@ def cmd_status(args: argparse.Namespace) -> int:
     print(f"  operator {status.get('operator_callsign') or '(not set)'}  recordings {status['recordings']}")
     decoders = [d["name"] for d in status.get("decoders", []) if d.get("found")]
     print(f"  decoders {', '.join(decoders) or 'none found'}")
+    if status.get("tx"):
+        from m17bench.cli.tx import tx_line
+
+        print("  " + tx_line(status["tx"]))
     if not status["links"]:
         print("  no links: add one with `m17bench link add --host H --module T`")
     for link in status["links"]:

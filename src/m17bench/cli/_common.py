@@ -14,6 +14,7 @@ from m17bench.store.paths import default_config_path
 EXIT_OK = 0
 EXIT_NEGATIVE = 1  # the command worked and the answer is "no" (e.g. a recording that is not whole)
 EXIT_ERROR = 2
+EXIT_REFUSED = 3  # the transmit guard refused (arming or sending); the message names the refusal code
 
 
 class CliError(Exception):
