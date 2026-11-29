@@ -5,3 +5,4 @@ How `m17bench` behaves, one hub per feature area. Hubs are added with the behavi
 | Feature | Status |
 | ------- | ------ |
 | Packet parsing and building (`m17bench.protocol`) | Shipped; no user-facing command yet. Facts: [protocol sources](../reference/protocol-sources.md) |
+| [Client link](client-link/README.md) (`m17bench.links`) | Shipped as a library; listen-only reflector link with keep-alive, relink and disconnect |
