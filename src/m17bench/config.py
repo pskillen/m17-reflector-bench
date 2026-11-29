@@ -17,7 +17,7 @@ from m17bench.store.paths import default_data_dir
 
 _KNOWN = ("operator_callsign", "link_suffix", "data_dir", "capture", "codec", "links", "http")
 DEFAULT_REFLECTOR_PORT = 17000
-DEFAULT_HTTP_PORT = 8767
+DEFAULT_HTTP_PORT = 8770
 
 
 class ConfigError(ValueError):

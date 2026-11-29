@@ -234,7 +234,7 @@ def test_link_routes_and_errors(fake_reflector, tmp_path: Path) -> None:
 def test_a_second_serve_refuses_while_daemon_json_names_a_live_pid(tmp_path: Path) -> None:
     data = tmp_path / "data"
     data.mkdir()
-    write_daemon_json(data, "127.0.0.1", 8767)  # this test's own pid: alive
+    write_daemon_json(data, "127.0.0.1", 8770)  # this test's own pid: alive
     args = build_parser().parse_args(["--config", str(tmp_path / "none.json"), "serve", "--data", str(data)])
     with pytest.raises(CliError, match="already running"):
         asyncio.run(run_serve(args))

@@ -15,6 +15,7 @@ from typing import TextIO
 import uvicorn
 
 from m17bench.cli._common import EXIT_OK, CliError, add_data_arg, config_of, data_dir_of, error
+from m17bench.config import DEFAULT_HTTP_PORT
 from m17bench.daemon import Daemon
 from m17bench.links.base import LinkTimers
 from m17bench.secret import SecretError, TokenSource
@@ -29,7 +30,7 @@ SHUTDOWN_GRACE_S = 3
 def register(subparsers: argparse._SubParsersAction) -> None:
     p = subparsers.add_parser("serve", help="run the daemon: every configured link, recording, and the HTTP API")
     add_data_arg(p)
-    p.add_argument("--port", type=int, help="HTTP port on 127.0.0.1 (default: http.port in config, else 8767)")
+    p.add_argument("--port", type=int, help="HTTP port on 127.0.0.1 (default: http.port in config, else 8770)")
     p.set_defaults(func=cmd_serve)
 
 
@@ -84,7 +85,7 @@ async def run_serve(
     except SecretError as exc:
         raise CliError(str(exc)) from None
 
-    port = args.port if args.port is not None else int(cfg.http.get("port", 8767))
+    port = args.port if args.port is not None else int(cfg.http.get("port", DEFAULT_HTTP_PORT))
     sock = _listen(port)
     port = sock.getsockname()[1]
     daemon = Daemon(cfg, config_path=config_path, data_dir=data_dir, timers=timers)

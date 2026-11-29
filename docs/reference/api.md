@@ -1,6 +1,6 @@
 # HTTP API
 
-`m17bench serve` serves this API on `http://127.0.0.1:<port>` (default port 8767, from `http.port` in the config or
+`m17bench serve` serves this API on `http://127.0.0.1:<port>` (default port 8770, from `http.port` in the config or
 `--port`). The machine-readable contract is `GET /api/openapi.json` (OpenAPI 3); this page says the same in words.
 Route paths and JSON field names are public from this release on. Behaviour: [daemon](../features/daemon/README.md).
 
@@ -21,7 +21,7 @@ CORS preflights are refused (403). Every response carries `Referrer-Policy: no-r
 `X-Content-Type-Options: nosniff` and a `default-src 'self'` Content-Security-Policy. An unreadable secret answers 503.
 
 ```bash
-curl -H "Authorization: Bearer $(cat ~/.local/share/m17-reflector-bench/secret)" http://127.0.0.1:8767/api/status
+curl -H "Authorization: Bearer $(cat ~/.local/share/m17-reflector-bench/secret)" http://127.0.0.1:8770/api/status
 ```
 
 ## Errors

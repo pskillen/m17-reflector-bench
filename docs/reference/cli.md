@@ -31,7 +31,7 @@ stderr.
 | `decoders [--json]` | Lists the [codec](../features/codecs/README.md) backends, `c2fx` then `libcodec2`; with `--json` one `{"name", "found", "version", "path", "why_not"}` per line |
 | `decode <id\|folder\|file.m17s\|file.c2\|file.bin> [--decoder NAME] [-o out.wav]` | Decodes to a WAV with the named backend, else the first found; default output `<name>.<decoder>.wav` in the current folder. Exit 2 when no decoder is found |
 | `compare A B [--align fn\|auto] [--include-trailers] [--json]` | Compares two streams' payloads frame by frame. A side is a recording id or folder, an `.m17s`, a `.c2` (8-byte frames, paired into stream payloads) or a `.bin` (16 bytes per stream frame). `--include-trailers` appends a recording's trailer frames after its last slot. JSON is the [compare](report.md#compare) result. Exit 0 on a whole match, 1 on a mismatch, 2 on an error |
-| `serve [--data DIR] [--port N]` | Runs the [daemon](../features/daemon/README.md): every configured link, recording, and the [HTTP API](api.md) on `127.0.0.1` (port from `http.port`, default 8767; `--port 0` picks a free one). Prints the address and a pairing link, writes `<data>/daemon.json`, and refuses (exit 2) while that file names a live process. Ctrl-C or SIGTERM stops it cleanly, exit 0 |
+| `serve [--data DIR] [--port N]` | Runs the [daemon](../features/daemon/README.md): every configured link, recording, and the [HTTP API](api.md) on `127.0.0.1` (port from `http.port`, default 8770; `--port 0` picks a free one). Prints the address and a pairing link, writes `<data>/daemon.json`, and refuses (exit 2) while that file names a live process. Ctrl-C or SIGTERM stops it cleanly, exit 0 |
 | `reanalyse <id> \| --all [--json]` | Rebuilds the report, `payload.c2` and the WAVs from `packets.ndjson`; the previous report is kept as `report.prev.json`, the card's label, notes and tags are kept |
 
 ## Config
@@ -41,7 +41,7 @@ stderr.
  "capture": {"only_sources": []}, "codec": {"c2fx_cli": null, "libcodec2": "auto"},
  "links": [{"id": "m17-xxx-t", "kind": "client", "host": "<reflector>", "port": 17000, "module": "T",
             "capture": true, "enabled": true}],
- "http": {"bind": "127.0.0.1", "port": 8767}}
+ "http": {"bind": "127.0.0.1", "port": 8770}}
 ```
 
 `links` and `http` are read by `serve`. A link `id` is 1-48 lower-case letters, digits, `.`, `_` or `-`; `kind` is

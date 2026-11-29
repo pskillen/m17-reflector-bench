@@ -39,7 +39,7 @@ def test_links_and_http_get_defaults(tmp_path: Path) -> None:
         {"id": "m17-tst", "kind": "client", "host": "127.0.0.1", "port": 17000, "module": "T", "capture": True,
          "enabled": True}
     ]  # fmt: skip
-    assert config.http == {"bind": "127.0.0.1", "port": 8767}
+    assert config.http == {"bind": "127.0.0.1", "port": 8770}
     save_config(config, path)
     assert load_config(path).links == config.links
 
