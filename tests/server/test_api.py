@@ -224,6 +224,12 @@ def test_link_routes_and_errors(fake_reflector, tmp_path: Path) -> None:
                 ("PATCH", "/api/recordings/{rec_id}"),
                 ("DELETE", "/api/recordings/{rec_id}"),
                 ("POST", "/api/recordings/prune"),
+                ("POST", "/api/token/rotate"),
+                ("GET", "/api/pair"),
+                ("GET", "/api/pair.svg"),
+                ("GET", "/api/tls"),
+                ("GET", "/api/tls/ca.pem"),
+                ("GET", "/api/tls/ca.crt"),
                 ("GET", "/api/events"),
             }
             assert paths == expected

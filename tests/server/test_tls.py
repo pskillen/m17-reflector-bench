@@ -114,3 +114,13 @@ def test_fingerprint_and_der(tmp_path: Path) -> None:
     fp = tls.fingerprint(pem)
     assert len(fp.split(":")) == 32 and fp == fp.upper()
     assert x509.load_der_x509_certificate(tls.to_der(pem)).fingerprint(hashes.SHA256()).hex(":").upper() == fp
+
+
+@pytest.mark.parametrize(("bind", "host"), [("192.168.1.20", "192.168.1.20:8770"), ("fd00::1", "[fd00::1]:8770")])
+def test_the_host_check_takes_the_lan_address(tmp_path: Path, bind: str, host: str) -> None:
+    from m17bench.secret import TokenSource
+    from m17bench.server.auth import AuthMiddleware
+
+    pattern = AuthMiddleware(None, bind=bind, tokens=TokenSource(tmp_path)).host_pattern
+    assert pattern.fullmatch(host) and pattern.fullmatch("127.0.0.1:8770")
+    assert not pattern.fullmatch("192.168.1.21:8770")

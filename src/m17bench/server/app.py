@@ -7,18 +7,22 @@ import logging
 import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 
+import segno
 from fastapi import FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from m17bench import tls as bench_tls
 from m17bench.daemon import EVENT_TYPES, Daemon, DaemonError, Subscription
-from m17bench.secret import TokenSource
+from m17bench.secret import SecretError, TokenSource, rotate_token
 from m17bench.server.auth import AuthMiddleware
+from m17bench.server.runtime import pairing_url
 from m17bench.store.paths import PathError, inside
 from m17bench.version import __version__
 
@@ -147,6 +151,16 @@ class RecordingList(BaseModel):
     offset: int
     limit: int
     recordings: list[Card]
+
+
+class PairOut(BaseModel):
+    url: str
+
+
+class TlsOut(BaseModel):
+    on: bool
+    fingerprint: str | None
+    not_after: str | None
 
 
 class PruneIn(BaseModel):
@@ -370,6 +384,70 @@ def create_app(
         _folder(daemon, rec_id)
         daemon.remove_recording(rec_id)
         return Response(status_code=204)
+
+    # -- pairing and the CA ---------------------------------------------------------------------------------------
+    # The workbench's routes_system.py (commit b0ceac0) in the bench's words: the CA certificate, never a key.
+
+    def _pairing_url(request: Request) -> str:
+        port = app.state.port if app.state.port is not None else request.url.port
+        return pairing_url(app.state.bind, port, request.state.m17bench_token, tls=app.state.tls)
+
+    def _ca_pem() -> bytes:
+        if not app.state.tls:
+            raise DaemonError("no certificate to download: this daemon is not serving HTTPS", 404)
+        try:
+            return inside(daemon.data_dir, Path("tls/ca.pem")).read_bytes()
+        except (PathError, OSError):
+            raise DaemonError("could not read the bench CA certificate: check `m17bench tls ca`", 503) from None
+
+    @app.post("/api/token/rotate", status_code=204, responses=ERRORS)
+    async def rotate(request: Request) -> Response:
+        try:
+            rotate_token(daemon.data_dir)
+        except (SecretError, OSError):
+            raise DaemonError("could not rotate the pairing secret: check it with `m17bench token`", 503) from None
+        return Response(status_code=204)
+
+    @app.get("/api/pair", response_model=PairOut, responses=ERRORS)
+    async def pair(request: Request) -> dict:
+        return {"url": _pairing_url(request)}
+
+    @app.get("/api/pair.svg", responses={**ERRORS, 200: {"content": {"image/svg+xml": {}}}})
+    async def pair_svg(request: Request) -> Response:
+        output = BytesIO()
+        segno.make_qr(_pairing_url(request)).save(output, kind="svg")
+        return Response(output.getvalue(), media_type="image/svg+xml", headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/tls", response_model=TlsOut, responses=ERRORS)
+    async def tls_state() -> dict:
+        if not app.state.tls:
+            return {"on": False, "fingerprint": None, "not_after": None}
+        pem = _ca_pem()
+        try:
+            return {"on": True, "fingerprint": bench_tls.fingerprint(pem), "not_after": bench_tls.not_after(pem)}
+        except ValueError:
+            raise DaemonError("the bench CA certificate is damaged: run `m17bench tls rotate-ca`", 503) from None
+
+    def _download(der: bool) -> Response:
+        pem = _ca_pem()
+        headers = {"Cache-Control": "no-store"}
+        if not der:
+            headers["Content-Disposition"] = 'attachment; filename="m17bench-ca.pem"'
+            return Response(pem, media_type="application/x-pem-file", headers=headers)
+        try:
+            body = bench_tls.to_der(pem)
+        except ValueError:
+            raise DaemonError("the bench CA certificate is damaged: run `m17bench tls rotate-ca`", 503) from None
+        headers["Content-Disposition"] = 'attachment; filename="m17bench-ca.crt"'
+        return Response(body, media_type="application/x-x509-ca-cert", headers=headers)
+
+    @app.get("/api/tls/ca.pem", responses={**ERRORS, 200: {"content": {"application/x-pem-file": {}}}})
+    async def ca_pem() -> Response:
+        return _download(der=False)
+
+    @app.get("/api/tls/ca.crt", responses={**ERRORS, 200: {"content": {"application/x-x509-ca-cert": {}}}})
+    async def ca_crt() -> Response:
+        return _download(der=True)
 
     # -- events ---------------------------------------------------------------------------------------------------
 
