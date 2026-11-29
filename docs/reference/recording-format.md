@@ -74,3 +74,28 @@ The older capture format: text, one 54-byte stream packet per line as hex, named
 counted in `import.bad_lines` and skipped. A sibling `.json` summary is read only for `self`. With no arrival times,
 packets are spaced 40 ms apart from the start time in the name; the peer is recorded as `0.0.0.0:0` and the link as
 `import`.
+
+## Clips on disk
+
+`m17bench.store.ClipStore` keeps [clips](../features/clips/README.md) beside the recordings:
+
+```text
+<data>/clips/<id>/
+  clip.json      the card
+  payloads.bin   the voice payloads, 16 bytes each (two Codec 2 3200 frames, earlier first), in order
+```
+
+`<id>` is the SHA-256 (hex) of `payloads.bin`. A clip is written into a `.partial-<pid>` folder and renamed into place.
+Built-ins are only written here once used; `clip ls` shows them either way (`added_utc` is `null` until then).
+
+| `clip.json` key | Meaning |
+| --------------- | ------- |
+| `id` | The folder name |
+| `name` | File stem, recording id or built-in name |
+| `kind` | `wav`, `c2`, `payload`, `recording` or `builtin` |
+| `source` | The file name, `rec:<id>` or `builtin:<name>` |
+| `frames`, `duration_s` | Stream payloads, and `frames` × 0.04 s |
+| `added_utc` | When it was stored (ISO 8601, ms, `Z`) |
+| `encoder` | `{"name", "version"}` for a WAV, else `null` |
+| `normalised` | For a WAV, whether it was peak-normalised to -3 dBFS; else `null` |
+| `gaps` | For a recording, `skip` or `silence`; else `null` |

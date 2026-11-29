@@ -1,7 +1,7 @@
 # Codecs
 
 **Status:** shipped: Codec 2 3200 decoding to a WAV per recording through the c2fx command-line tools or a system
-libcodec2; `decoders`, `decode`, `compare` and `reanalyse` commands. Encoding is built and tested for the sender (later).
+libcodec2; `decoders`, `decode`, `compare` and `reanalyse` commands. Encoding makes [clips](../clips/README.md) from WAV files (`codec.encoders()`, `read_wav`, `prepare_pcm`).
 
 M17 voice streams carry Codec 2 3200 bit/s: two 8-byte (64-bit) frames per 40 ms stream frame, each 160 samples of
 8 kHz audio. The bench has no codec of its own; it drives one of these backends, in this order of preference:

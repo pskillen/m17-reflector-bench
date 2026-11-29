@@ -19,8 +19,8 @@ file gives the defaults. Every command that touches recordings takes `--data DIR
 found through `<data>/daemon.json` and the token in `<data>/secret`. With no daemon they exit 2 with "the daemon is
 not running: start it with `m17bench serve`". The `recordings` commands and `report <id>` go through the daemon's
 [API](api.md) when one is running on the data dir (so the web view and `watch` see changes), and read the store
-directly when none is; the output is the same either way. `import`, `decode`, `compare` and `reanalyse` always work on
-the store directly.
+directly when none is; the output is the same either way. `import`, `decode`, `compare`, `reanalyse` and `clip` always
+work on the store directly.
 
 ## `--json`
 
@@ -53,6 +53,9 @@ stderr.
 | `decoders [--json]` | Lists the [codec](../features/codecs/README.md) backends, `c2fx` then `libcodec2`; with `--json` one `{"name", "found", "version", "path", "why_not"}` per line |
 | `decode <id\|folder\|file.m17s\|file.c2\|file.bin> [--decoder NAME] [-o out.wav]` | Decodes to a WAV with the named backend, else the first found; default output `<name>.<decoder>.wav` in the current folder. Exit 2 when no decoder is found |
 | `compare A B [--align fn\|auto] [--include-trailers] [--json]` | Compares two streams' payloads frame by frame. A side is a recording id or folder, an `.m17s`, a `.c2` (8-byte frames, paired into stream payloads) or a `.bin` (16 bytes per stream frame). `--include-trailers` appends a recording's trailer frames after its last slot. JSON is the [compare](report.md#compare) result. Exit 0 on a whole match, 1 on a mismatch, 2 on an error |
+| `clip add FILE\|rec:ID [--gaps skip\|silence] [--no-normalise] [--json]` | Stores a [clip](../features/clips/README.md) from a `.wav` (encoded with the first encoder found), `.c2`, `.bin` or a recording. Prints `<id>  <frames> frames  <s> s  <name>`; JSON is the card. A bad or too-large file, a WAV with no encoder, or an unknown recording exits 2 with the reason |
+| `clip ls [--json]` | The built-ins, then stored clips newest first: `<id prefix>  <kind>  <s> s  <name>`; with `--json` one card per line |
+| `clip preview ID\|builtin:NAME [-o out.wav] [--decoder NAME]` | Decodes a clip to a WAV (default `<name>.<decoder>.wav` in the current folder) to hear what would be sent. Exit 2 when no decoder is found or the clip is unknown |
 | `serve [--data DIR] [--lan ADDRESS] [--port N] [--tls\|--no-tls] [--allow-plain-http]` | Runs the [daemon](../features/daemon/README.md): every configured link, recording, and the [HTTP API](api.md) on `127.0.0.1`, or on the one private address `--lan` names (else `http.bind`); only loopback and the private LAN ranges the bench CA covers are accepted; wildcards, names, scoped IPv6, public and other special addresses are refused, exit 2 (port from `http.port`, default 8770; `--port 0` picks a free one). HTTPS by `http.tls` (`auto`: on for a LAN address) or `--tls`/`--no-tls`, with the bench's own CA ([LAN access](../features/lan-access/README.md)). Plain HTTP on a LAN address exits 2 unless `--allow-plain-http` (or `http.allow_plain_http: true`) is given, and then warns on stderr. Prints the address and `pair a browser: <link>` on a terminal, or `pair a browser: run m17bench pair` when the output is not a terminal; writes `<data>/daemon.json`, and refuses (exit 2) while that file names a live process. Ctrl-C or SIGTERM stops it cleanly, exit 0 |
 | `token [--rotate [--yes]]` | Prints the pairing token. `--rotate` writes a new one (asking first unless `--yes`); paired browsers and scripts must pair again |
 | `pair [--json\|--no-qr]` | Prints the pairing link and a terminal QR code, for the running daemon's address (else the config's). JSON `{"url", "host", "port", "tls", "token"}`. Notes such as "LAN is off", and a warning for plain HTTP on a LAN address, go to stderr |
