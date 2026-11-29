@@ -1,0 +1,178 @@
+"""``m17bench serve``: the daemon. One process owns every reflector link and serves the HTTP API: on 127.0.0.1 by
+default, or on one private LAN address with ``--lan`` (HTTPS by default there, with the bench's own CA)."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import contextlib
+import signal
+import socket
+import sys
+from collections.abc import Iterator
+from pathlib import Path
+from typing import TextIO
+
+import uvicorn
+
+from m17bench import tls as bench_tls
+from m17bench.cli._common import EXIT_OK, CliError, add_data_arg, config_of, data_dir_of, error
+from m17bench.config import DEFAULT_HTTP_PORT, resolve_tls
+from m17bench.daemon import Daemon
+from m17bench.links.base import LinkTimers
+from m17bench.secret import SecretError, TokenSource
+from m17bench.server.app import create_app
+from m17bench.server.runtime import (
+    BindError,
+    authority_host,
+    bind_address,
+    live_daemon,
+    pairing_url,
+    remove_daemon_json,
+    write_daemon_json,
+)
+from m17bench.store.paths import default_config_path
+
+SHUTDOWN_GRACE_S = 3
+
+
+def register(subparsers: argparse._SubParsersAction) -> None:
+    p = subparsers.add_parser("serve", help="run the daemon: every configured link, recording, and the HTTP API")
+    add_data_arg(p)
+    p.add_argument(
+        "--lan",
+        metavar="ADDRESS",
+        help="listen on one numeric private LAN (or loopback) address instead of http.bind; never every interface",
+    )
+    p.add_argument("--port", type=int, help=f"HTTP port (default: http.port in config, else {DEFAULT_HTTP_PORT})")
+    p.add_argument(
+        "--tls",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="serve HTTPS with the bench's own CA (default: http.tls in config, auto: on for a LAN address)",
+    )
+    p.set_defaults(func=cmd_serve)
+
+
+def cmd_serve(args: argparse.Namespace) -> int:
+    try:
+        return asyncio.run(run_serve(args))
+    except CliError as exc:
+        return error(str(exc))
+
+
+class _Server(uvicorn.Server):
+    """Uvicorn without its own signal handling: ``run_serve`` owns SIGINT/SIGTERM and stops it."""
+
+    @contextlib.contextmanager
+    def capture_signals(self) -> Iterator[None]:
+        yield
+
+
+def _listen(host: str, port: int) -> socket.socket:
+    sock = socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind((host, port))
+    except OSError as exc:
+        sock.close()
+        raise CliError(f"could not listen on {authority_host(host)}:{port}: {exc.strerror or exc}") from None
+    return sock
+
+
+async def run_serve(
+    args: argparse.Namespace,
+    *,
+    stop: asyncio.Event | None = None,
+    out: TextIO | None = None,
+    timers: LinkTimers | None = None,
+) -> int:
+    """Serve until ``stop`` is set (SIGINT/SIGTERM set it). Raises ``CliError``."""
+    out = out or sys.stdout
+    config_path = Path(getattr(args, "config", None) or default_config_path())
+    cfg = config_of(args)
+    data_dir = data_dir_of(args, cfg)
+    data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    live = live_daemon(data_dir)
+    if live is not None:
+        raise CliError(
+            f"a daemon is already running on {data_dir} (pid {live['pid']}, port {live['port']}); "
+            f"stop it first, or delete {data_dir / 'daemon.json'} if that process is not m17bench"
+        )
+    tokens = TokenSource(data_dir)
+    try:
+        token = tokens.current()
+    except SecretError as exc:
+        raise CliError(str(exc)) from None
+
+    try:
+        bind = str(bind_address(args.lan if args.lan is not None else str(cfg.http.get("bind", "127.0.0.1"))))
+    except BindError as exc:
+        raise CliError(str(exc)) from None
+    secure = args.tls if args.tls is not None else resolve_tls(str(cfg.http.get("tls", "auto")), bind)
+    files = None
+    if secure:
+        try:
+            files = bench_tls.ensure(data_dir, bind)
+        except (bench_tls.TlsError, OSError) as exc:
+            raise CliError(str(exc)) from None
+
+    port = args.port if args.port is not None else int(cfg.http.get("port", DEFAULT_HTTP_PORT))
+    if not 0 <= port <= 65535:
+        raise CliError("--port must be a number from 0 to 65535")
+    sock = _listen(bind, port)
+    port = sock.getsockname()[1]
+    daemon = Daemon(cfg, config_path=config_path, data_dir=data_dir, timers=timers)
+    app = create_app(daemon, bind=bind, tokens=tokens, tls=secure, port=port)
+    server = _Server(
+        uvicorn.Config(
+            app,
+            host=bind,
+            port=port,
+            ssl_certfile=str(files.cert) if files else None,
+            ssl_keyfile=str(files.key) if files else None,
+            workers=1,
+            proxy_headers=False,
+            access_log=False,
+            log_level="warning",
+            lifespan="on",
+            timeout_graceful_shutdown=SHUTDOWN_GRACE_S,
+        )
+    )
+
+    stop = stop or asyncio.Event()
+    loop = asyncio.get_running_loop()
+    handled = []
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        with contextlib.suppress(NotImplementedError, RuntimeError, ValueError):
+            loop.add_signal_handler(sig, stop.set)
+            handled.append(sig)
+
+    task = asyncio.create_task(server.serve(sockets=[sock]), name="http")
+    stopper = asyncio.create_task(stop.wait())
+    try:
+        while not server.started and not task.done():
+            await asyncio.sleep(0.02)
+        if task.done():
+            task.result()  # raise what stopped the server before it started
+            raise CliError("the HTTP server did not start")
+        write_daemon_json(
+            data_dir, bind, port, tls=secure, ca=files.ca if files else None, started_utc=daemon.started_utc
+        )
+        scheme = "https" if secure else "http"
+        print(f"m17bench serving on {scheme}://{authority_host(bind)}:{port}", file=out, flush=True)
+        if files:
+            print(f"CA certificate (install it on the phone): {files.ca}", file=out, flush=True)
+        print(f"pair a browser: {pairing_url(bind, port, token, tls=secure)}", file=out, flush=True)
+        await asyncio.wait({task, stopper}, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        daemon.events.close()  # end the event streams so the server can close their connections
+        server.should_exit = True
+        with contextlib.suppress(Exception):
+            await task
+        stopper.cancel()
+        remove_daemon_json(data_dir)
+        sock.close()
+        for sig in handled:
+            loop.remove_signal_handler(sig)
+    return EXIT_OK

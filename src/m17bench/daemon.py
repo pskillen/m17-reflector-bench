@@ -1,0 +1,568 @@
+"""The daemon: one process owns every reflector link, records their streams and announces what happens.
+
+``LinkRuntime`` is one link with its assembler and tick task, shared with the foreground ``capture`` command.
+``EventHub`` fans events out to subscribers (the API's Server-Sent Events). ``Daemon`` holds the runtimes, the
+recording store and the config, and saves link changes back to the config file.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import dataclasses
+import logging
+import time
+from collections.abc import AsyncIterator, Callable
+from datetime import UTC, datetime
+from pathlib import Path
+
+from m17bench.codec import available, make_derive
+from m17bench.codec.base import Decoder
+from m17bench.config import Config, ConfigError, normalise_link, save_config
+from m17bench.links.base import LinkState, LinkStatus, LinkTimers
+from m17bench.links.client import CallsignError, ClientLink, link_callsign
+from m17bench.protocol.packets import FN_LAST, StreamPacket, classify
+from m17bench.store.recordings import Derive, Recording, RecordingStore
+from m17bench.streams.analysis import analyse
+from m17bench.streams.assembler import Arrival, Assembler, Stream
+
+log = logging.getLogger(__name__)
+
+TICK_S = 0.2
+PROGRESS_EVERY_NS = 250_000_000  # at most four stream_progress events per second per stream
+QUEUE_SIZE = 256
+EVENT_TYPES = frozenset(
+    {"link_status", "stream_open", "stream_progress", "stream_close", "recording_changed", "recording_deleted"}
+)
+LINK_CHANGEABLE = ("module", "capture", "enabled")
+PRUNE_EVERY_S = 3600.0
+
+
+class DaemonError(Exception):
+    """A request the daemon refuses, in plain words. ``status`` is the HTTP status the API answers with."""
+
+    def __init__(self, message: str, status: int = 400) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+def utc_now() -> str:
+    return datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+# -- events -------------------------------------------------------------------------------------------------------
+
+
+_CLOSED = object()
+
+
+class Subscription:
+    """One subscriber's bounded queue; when full, the oldest event is dropped. Iterate it, or ``get(timeout)``."""
+
+    def __init__(self, hub: EventHub, types: set[str] | None) -> None:
+        self._hub = hub
+        self.types = None if types is None else set(types)
+        self._queue: asyncio.Queue[object] = asyncio.Queue(QUEUE_SIZE)
+        self.dropped = 0
+        self.closed = False
+
+    def _offer(self, item: object) -> None:
+        if self._queue.full():
+            with contextlib.suppress(asyncio.QueueEmpty):
+                self._queue.get_nowait()
+                self.dropped += 1
+        self._queue.put_nowait(item)
+
+    async def get(self, timeout: float | None = None) -> dict | None:
+        """The next event; ``None`` on timeout. Raises ``StopAsyncIteration`` once the hub or subscription closes."""
+        if self.closed and self._queue.empty():
+            raise StopAsyncIteration
+        try:
+            item = self._queue.get_nowait()
+        except asyncio.QueueEmpty:
+            try:
+                item = await asyncio.wait_for(self._queue.get(), timeout)
+            except TimeoutError:
+                return None
+        if item is _CLOSED:
+            self.closed = True
+            raise StopAsyncIteration
+        return item  # type: ignore[return-value]
+
+    def close(self) -> None:
+        if not self.closed:
+            self._hub._subscribers.discard(self)
+            self._offer(_CLOSED)
+
+    def __aiter__(self) -> Subscription:
+        return self
+
+    async def __anext__(self) -> dict:
+        event = await self.get()
+        assert event is not None
+        return event
+
+
+class EventHub:
+    def __init__(self) -> None:
+        self._subscribers: set[Subscription] = set()
+
+    def publish(self, event: dict) -> dict:
+        """Add ``utc`` (when missing) and hand the event to every subscriber that wants its type."""
+        event = {**event, "utc": event.get("utc") or utc_now()}
+        for sub in list(self._subscribers):
+            if sub.types is None or event["type"] in sub.types:
+                sub._offer(event)
+        return event
+
+    def subscribe(self, types: set[str] | None = None) -> AsyncIterator[dict]:
+        """A subscription, registered at once: events published after this call are delivered."""
+        sub = Subscription(self, types)
+        self._subscribers.add(sub)
+        return sub
+
+    def close(self) -> None:
+        """End every subscription (the server is stopping)."""
+        for sub in list(self._subscribers):
+            sub.close()
+
+
+# -- one link -----------------------------------------------------------------------------------------------------
+
+
+def status_json(status: LinkStatus) -> dict:
+    out = dataclasses.asdict(status)
+    out["state"] = str(status.state)
+    return out
+
+
+def _stream_key(link_id: str, stream: Stream) -> str:
+    return f"{link_id}/{stream.peer[0]}:{stream.peer[1]}/{stream.sid & 0xFFFF:04x}"
+
+
+def _frames_so_far(stream: Stream) -> tuple[int, int]:
+    """(distinct frames received, frame numbers missing between the first and the highest) for a live stream."""
+    # A bare 0x8000 after the end is the trailer, not frame 0.
+    seen = {r.packet.frame_number for r in stream.packets if r.packet.crc_ok and r.packet.fn != FN_LAST}
+    if not seen:
+        return 0, 0
+    return len(seen), max(seen) - min(seen) + 1 - len(seen)
+
+
+class LinkRuntime:
+    """One configured link while the daemon runs: a ``ClientLink``, an ``Assembler`` and a 200 ms tick task.
+
+    With ``capture`` off, streams are still assembled and announced but never written. ``capture.only_sources``
+    from the config limits which sources are written.
+    """
+
+    def __init__(
+        self,
+        link_cfg: dict,
+        cfg: Config,
+        store: RecordingStore,
+        events: EventHub,
+        *,
+        derive: Derive | None = None,
+        timers: LinkTimers | None = None,
+        on_recording: Callable[[Recording], None] | None = None,
+        on_status: Callable[[LinkStatus], None] | None = None,
+    ) -> None:
+        self.cfg_entry = dict(link_cfg)
+        self.cfg = cfg
+        self.store = store
+        self.events = events
+        self.derive = derive
+        self.timers = timers
+        self.on_recording = on_recording
+        self.on_status = on_status
+        self.capture = bool(link_cfg.get("capture", True))
+        self.link: ClientLink | None = None
+        self.assembler: Assembler | None = None
+        self.error: str | None = None
+        self._tick: asyncio.Task[None] | None = None
+        self._writes: set[asyncio.Task[None]] = set()
+        self._progress_ns: dict[str, int] = {}
+
+    @property
+    def id(self) -> str:
+        return self.cfg_entry["id"]
+
+    @property
+    def module(self) -> str:
+        return self.cfg_entry["module"]
+
+    @property
+    def running(self) -> bool:
+        return self.link is not None
+
+    def _only(self) -> set[str]:
+        return {str(s).strip().upper() for s in self.cfg.capture.get("only_sources", []) if str(s).strip()}
+
+    def _own(self) -> str:
+        return (self.cfg.operator_callsign or "").strip().upper()
+
+    async def start(self) -> None:
+        """Start linking. Raises ``DaemonError`` when there is no usable callsign."""
+        if self.link is not None:
+            return
+        if not self.cfg.operator_callsign:
+            self.error = "set operator_callsign in the config before linking"
+            raise DaemonError(self.error, 409)
+        try:
+            callsign = link_callsign(self.cfg.operator_callsign, self.cfg.link_suffix)
+        except CallsignError as exc:
+            self.error = str(exc)
+            raise DaemonError(self.error, 409) from None
+        self.error = None
+        kwargs = {} if self.timers is None else {"timers": self.timers}
+        self.assembler = Assembler(self.id)
+        self.link = ClientLink(
+            id=self.id,
+            host=self.cfg_entry["host"],
+            port=self.cfg_entry["port"],
+            module=self.module,
+            callsign=callsign,
+            on_datagram=self._on_datagram,
+            on_status=self._on_status,
+            **kwargs,
+        )
+        await self.link.start()
+        self._tick = asyncio.create_task(self._tick_loop(), name=f"tick-{self.id}")
+
+    async def stop(self) -> None:
+        """Disconnect (``DISC``), close every open stream and wait for their recordings to be written."""
+        if self._tick is not None:
+            self._tick.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._tick
+            self._tick = None
+        if self.link is not None:
+            await self.link.stop()
+        if self.assembler is not None:
+            self._closed(self.assembler.flush())
+        if self._writes:
+            await asyncio.gather(*self._writes, return_exceptions=True)
+        self.link = None
+        self.assembler = None
+        self._progress_ns.clear()
+
+    def status(self) -> dict:
+        link = status_json(self.link.status()) if self.link is not None else None
+        active = []
+        for stream in self.assembler.active() if self.assembler is not None else []:
+            lsd = stream.packets[0].packet.lsd
+            frames, missing = _frames_so_far(stream)
+            active.append(
+                {
+                    "stream": _stream_key(self.id, stream),
+                    "sid": f"{stream.sid & 0xFFFF:04x}",
+                    "src": lsd.src_call,
+                    "dst": lsd.dst_call,
+                    "frames": frames,
+                    "missing": missing,
+                }
+            )
+        return {
+            **self.cfg_entry,
+            "capture": self.capture,
+            "running": self.running,
+            "state": link["state"] if link else str(LinkState.STOPPED),
+            "status": link,
+            "error": self.error,
+            "active_streams": active,
+        }
+
+    # -- callbacks ----------------------------------------------------------------------------------------------
+
+    def _on_status(self, status: LinkStatus) -> None:
+        self.events.publish({"type": "link_status", "link": self.id, **status_json(status)})
+        if self.on_status is not None:
+            self.on_status(status)
+
+    def _on_datagram(self, data: bytes, peer: tuple[str, int], t_mono_ns: int, t_utc_ns: int) -> None:
+        packet = classify(data)
+        if not isinstance(packet, StreamPacket) or self.assembler is None:
+            return
+        out = self.assembler.feed(Arrival(data, peer, t_mono_ns, t_utc_ns), packet)
+        self._closed(out.closed)
+        if out.opened is not None:
+            stream = out.opened
+            key = _stream_key(self.id, stream)
+            self._progress_ns[key] = t_mono_ns
+            self.events.publish(
+                {
+                    "type": "stream_open",
+                    "link": self.id,
+                    "stream": key,
+                    "sid": f"{stream.sid & 0xFFFF:04x}",
+                    "src": packet.lsd.src_call,
+                    "dst": packet.lsd.dst_call,
+                    "module": self.module,
+                    "capture": self.capture,
+                }
+            )
+        else:
+            for stream in self.assembler.active():
+                if stream.sid == packet.sid and stream.peer == peer:
+                    self._progress(stream, t_mono_ns)
+
+    def _progress(self, stream: Stream, t_mono_ns: int) -> None:
+        key = _stream_key(self.id, stream)
+        if t_mono_ns - self._progress_ns.get(key, 0) < PROGRESS_EVERY_NS:
+            return
+        self._progress_ns[key] = t_mono_ns
+        frames, missing = _frames_so_far(stream)
+        self.events.publish(
+            {"type": "stream_progress", "link": self.id, "stream": key, "frames": frames, "missing": missing}
+        )
+
+    async def _tick_loop(self) -> None:
+        while True:
+            await asyncio.sleep(TICK_S)
+            if self.assembler is not None:
+                self._closed(self.assembler.tick(time.monotonic_ns()))
+
+    def _closed(self, streams: list[Stream]) -> None:
+        for stream in streams:
+            task = asyncio.get_running_loop().create_task(self._finish(stream))
+            self._writes.add(task)
+            task.add_done_callback(self._writes.discard)
+
+    async def _finish(self, stream: Stream) -> None:
+        key = _stream_key(self.id, stream)
+        self._progress_ns.pop(key, None)
+        src = stream.packets[0].packet.lsd.src_call
+        only = self._only()
+        record = self.capture and (not only or src in only)
+        event = {"type": "stream_close", "link": self.id, "stream": key, "sid": f"{stream.sid & 0xFFFF:04x}"}
+        if record:
+            try:
+                rec = await asyncio.to_thread(
+                    self.store.write,
+                    stream,
+                    link=self.id,
+                    module=self.module,
+                    self_=src == self._own(),
+                    derive=self.derive,
+                )
+            except Exception:  # a disk error must not stop the link
+                log.exception("could not write a recording for %s", key)
+                record = False
+            else:
+                report = rec.report
+                self.events.publish(
+                    {
+                        **event,
+                        "recorded": True,
+                        "id": rec.id,
+                        "src": report["src"],
+                        "dst": report["dst"],
+                        "frames": report["frames"]["ok"],
+                        "whole": report["verdict"]["whole"],
+                        "ended_by": stream.ended_by,
+                    }
+                )
+                if self.on_recording is not None:
+                    self.on_recording(rec)
+                return
+        report = analyse(stream, module=self.module)
+        self.events.publish(
+            {
+                **event,
+                "recorded": False,
+                "src": report["src"],
+                "dst": report["dst"],
+                "frames": report["frames"]["ok"],
+                "whole": report["verdict"]["whole"],
+                "ended_by": stream.ended_by,
+            }
+        )
+
+
+# -- the daemon ---------------------------------------------------------------------------------------------------
+
+
+class Daemon:
+    """Every configured link, the recording store and the event hub, in one process.
+
+    ``config_path`` is where link changes are saved (``None``: not saved). ``data_dir`` overrides the config's.
+    """
+
+    def __init__(
+        self,
+        cfg: Config,
+        *,
+        config_path: Path | None = None,
+        data_dir: Path | None = None,
+        decoders: list[Decoder] | None = None,
+        timers: LinkTimers | None = None,
+    ) -> None:
+        self.cfg = cfg
+        self.config_path = None if config_path is None else Path(config_path)
+        self.data_dir = Path(data_dir) if data_dir is not None else cfg.data_dir
+        self.store = RecordingStore(self.data_dir)
+        self.events = EventHub()
+        self.decoders = available(cfg) if decoders is None else decoders
+        self.derive = make_derive(self.decoders) if self.decoders else None
+        self.timers = timers
+        self.started_utc: str | None = None
+        self.runtimes: dict[str, LinkRuntime] = {}
+        self._pruner: asyncio.Task | None = None
+
+    def _runtime(self, link_cfg: dict) -> LinkRuntime:
+        return LinkRuntime(
+            link_cfg,
+            self.cfg,
+            self.store,
+            self.events,
+            derive=self.derive,
+            timers=self.timers,
+            on_recording=lambda rec: self.events.publish({"type": "recording_changed", "id": rec.id, "card": rec.card}),
+        )
+
+    # -- life -----------------------------------------------------------------------------------------------------
+
+    async def start(self) -> None:
+        """Make a runtime per configured link and start the enabled ones. A link that cannot start keeps its error."""
+        self.started_utc = utc_now()
+        await self.prune()
+        self._pruner = asyncio.get_running_loop().create_task(self._prune_loop(), name="prune")
+        for link_cfg in self.cfg.links:
+            runtime = self.runtimes.setdefault(link_cfg["id"], self._runtime(link_cfg))
+            if link_cfg.get("enabled", True):
+                with contextlib.suppress(DaemonError):
+                    await runtime.start()
+
+    async def stop(self) -> None:
+        """Disconnect every link and write every open stream."""
+        if self._pruner is not None:
+            self._pruner.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._pruner
+            self._pruner = None
+        await asyncio.gather(*(r.stop() for r in self.runtimes.values()), return_exceptions=True)
+
+    async def prune(self, *, dry_run: bool = False) -> list[str]:
+        """Apply ``capture.retention_days`` and ``capture.max_gb``; publish ``recording_deleted`` for each removal."""
+        days, max_gb = self.cfg.capture.get("retention_days"), self.cfg.capture.get("max_gb")
+        if days is None and max_gb is None:
+            return []
+        try:
+            removed = await asyncio.to_thread(self.store.prune, retention_days=days, max_gb=max_gb, dry_run=dry_run)
+        except OSError:
+            log.exception("could not prune recordings")
+            return []
+        if not dry_run:
+            for rec_id in removed:
+                self.events.publish({"type": "recording_deleted", "id": rec_id})
+        return removed
+
+    async def _prune_loop(self) -> None:
+        while True:
+            await asyncio.sleep(PRUNE_EVERY_S)
+            await self.prune()
+
+    def status(self) -> dict:
+        from m17bench.codec.registry import describe
+        from m17bench.version import __version__
+
+        return {
+            "version": __version__,
+            "operator_callsign": self.cfg.operator_callsign,
+            "started_utc": self.started_utc,
+            "links": self.links(),
+            "decoders": describe(self.cfg),
+            "recordings": len(self.store.list()),
+        }
+
+    # -- links ----------------------------------------------------------------------------------------------------
+
+    def links(self) -> list[dict]:
+        return [self.runtimes[link["id"]].status() for link in self.cfg.links if link["id"] in self.runtimes]
+
+    def get(self, link_id: str) -> LinkRuntime:
+        runtime = self.runtimes.get(link_id)
+        if runtime is None:
+            raise DaemonError(f"there is no link {link_id!r}", 404)
+        return runtime
+
+    def _save(self) -> None:
+        if self.config_path is not None:
+            save_config(self.cfg, self.config_path)
+
+    def _entry(self, link_id: str) -> dict:
+        for entry in self.cfg.links:
+            if entry["id"] == link_id:
+                return entry
+        raise DaemonError(f"there is no link {link_id!r}", 404)
+
+    async def add_link(self, link_cfg: dict) -> dict:
+        try:
+            entry = normalise_link(link_cfg)
+        except ConfigError as exc:
+            raise DaemonError(str(exc), 400) from None
+        if entry["id"] in self.runtimes or any(e["id"] == entry["id"] for e in self.cfg.links):
+            raise DaemonError(f"a link called {entry['id']!r} already exists", 409)
+        self.cfg.links.append(entry)
+        self._save()
+        runtime = self.runtimes[entry["id"]] = self._runtime(entry)
+        if entry["enabled"]:
+            with contextlib.suppress(DaemonError):
+                await runtime.start()
+        return runtime.status()
+
+    async def update_link(self, link_id: str, changes: dict) -> dict:
+        """Change ``module``, ``capture`` or ``enabled``. A new module relinks; ``enabled`` starts or stops it."""
+        entry = self._entry(link_id)
+        unknown = set(changes) - set(LINK_CHANGEABLE)
+        if unknown:
+            raise DaemonError(f"only {', '.join(LINK_CHANGEABLE)} can be changed, not {', '.join(sorted(unknown))}")
+        try:
+            new = normalise_link({**entry, **changes})
+        except ConfigError as exc:
+            raise DaemonError(str(exc), 400) from None
+        runtime = self.get(link_id)
+        relink = new["module"] != entry["module"] and runtime.running
+        entry.update(new)
+        self._save()
+        runtime.cfg_entry = dict(entry)
+        runtime.capture = entry["capture"]
+        if relink or (runtime.running and not entry["enabled"]):
+            await runtime.stop()
+        if entry["enabled"] and not runtime.running:
+            with contextlib.suppress(DaemonError):
+                await runtime.start()
+        return runtime.status()
+
+    async def remove_link(self, link_id: str) -> None:
+        entry = self._entry(link_id)
+        runtime = self.runtimes.pop(link_id, None)
+        if runtime is not None:
+            await runtime.stop()
+        self.cfg.links.remove(entry)
+        self._save()
+
+    async def link_up(self, link_id: str) -> dict:
+        runtime = self.get(link_id)
+        await runtime.start()
+        return runtime.status()
+
+    async def link_down(self, link_id: str) -> dict:
+        runtime = self.get(link_id)
+        await runtime.stop()
+        return runtime.status()
+
+    async def set_capture(self, link_id: str, on: bool) -> dict:
+        return await self.update_link(link_id, {"capture": bool(on)})
+
+    # -- recordings -----------------------------------------------------------------------------------------------
+
+    def label_recording(self, rec_id: str, **fields) -> dict:
+        card = self.store.label(rec_id, **fields)
+        self.events.publish({"type": "recording_changed", "id": rec_id, "card": card})
+        return card
+
+    def remove_recording(self, rec_id: str) -> None:
+        self.store.remove(rec_id)
+        self.events.publish({"type": "recording_deleted", "id": rec_id})
