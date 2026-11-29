@@ -170,11 +170,8 @@ class Sender:
             return result
 
         sent: list[Received] = []
-        peer: tuple[str, int] | None = None
+        peer = permit.peer
         try:
-            endpoint = target.endpoint()
-            if endpoint is not None:
-                peer = (str(endpoint[1][0]), int(endpoint[1][1]))
             if dst_given is None:
                 designation = target.designation()
                 if not designation:

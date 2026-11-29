@@ -109,6 +109,7 @@ class Permit:
     stopping: bool = False
     released: bool = False
     ended: bool = False  # the end-bit packet has been written
+    peer: tuple[str, int] | None = None  # the reflector's address when the permit was taken, for the recording
 
 
 @dataclass
@@ -259,7 +260,9 @@ class Guard:
                 await self._sleep(min(_POLL_S, max(deadline - now, 0.0)))
         finally:
             self._waiting = None
-        permit = Permit(id=send_id, target=target, callsign=call, sid=sid & 0xFFFF, max_frames=frames)
+        endpoint = target.endpoint()
+        peer = (str(endpoint[1][0]), int(endpoint[1][1])) if endpoint is not None else None
+        permit = Permit(id=send_id, target=target, callsign=call, sid=sid & 0xFFFF, max_frames=frames, peer=peer)
         self._current = permit
         self._started = self._clock()
         self._emit()
