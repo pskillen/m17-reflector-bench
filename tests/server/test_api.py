@@ -1,0 +1,241 @@
+"""The HTTP API, served for real by ``m17bench serve`` on 127.0.0.1 port 0, against the loopback fake reflector."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import io
+import json
+import os
+from collections.abc import AsyncIterator
+from pathlib import Path
+
+import httpx
+import pytest
+from server._server_helpers import datagrams, wait_until, write_config
+
+from m17bench.cli import build_parser
+from m17bench.cli._common import CliError
+from m17bench.cli.serve import run_serve
+from m17bench.server.runtime import read_daemon_json, write_daemon_json
+
+
+@pytest.fixture(autouse=True)
+def no_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    monkeypatch.delenv("M17BENCH_C2FX_CLI", raising=False)
+
+
+class Bench:
+    def __init__(self, fake, data: Path, config: Path, base: str, token: str) -> None:
+        self.fake, self.data, self.config, self.base, self.token = fake, data, config, base, token
+
+    def client(self, **kw) -> httpx.AsyncClient:
+        headers = {"Authorization": f"Bearer {self.token}", **kw.pop("headers", {})}
+        return httpx.AsyncClient(base_url=self.base, headers=headers, timeout=5, **kw)
+
+
+@contextlib.asynccontextmanager
+async def serving(fake, tmp_path: Path, **link) -> AsyncIterator[Bench]:
+    host, port = await fake.start()
+    data = tmp_path / "data"
+    config = write_config(tmp_path / "config.json", data, host, port, **link)
+    args = build_parser().parse_args(["--config", str(config), "serve", "--data", str(data), "--port", "0"])
+    stop = asyncio.Event()
+    task = asyncio.create_task(run_serve(args, stop=stop, out=io.StringIO()))
+    try:
+        await wait_until(lambda: read_daemon_json(data) is not None or task.done())
+        state = read_daemon_json(data)
+        assert state is not None, task.result()
+        token = (data / "secret").read_text().strip()
+        yield Bench(fake, data, config, f"http://127.0.0.1:{state['port']}", token)
+    finally:
+        stop.set()
+        await task
+        await fake.stop()
+    assert not (data / "daemon.json").exists()
+
+
+async def _events(bench: Bench, got: list[dict], ready: asyncio.Event, types: str | None = None) -> None:
+    async with bench.client() as c:
+        params = {"types": types} if types else None
+        async with c.stream("GET", "/api/events", params=params, timeout=None) as resp:
+            assert resp.status_code == 200 and resp.headers["content-type"].startswith("text/event-stream")
+            async for line in resp.aiter_lines():
+                if line.startswith(": subscribed"):
+                    ready.set()
+                elif line.startswith("data: "):
+                    got.append(json.loads(line[6:]))
+
+
+def run(body) -> None:
+    asyncio.run(body)
+
+
+def test_auth_host_origin_and_pairing(fake_reflector, tmp_path: Path) -> None:
+    async def body() -> None:
+        async with serving(fake_reflector(), tmp_path) as bench, httpx.AsyncClient(base_url=bench.base) as anon:
+            r = await anon.get("/api/status")
+            assert r.status_code == 401 and "m17bench pair" in r.json()["error"]
+            r = await anon.get("/api/status", headers={"Host": "evil.example"})
+            assert r.status_code == 400
+            r = await anon.get("/api/status", headers={"Authorization": "Bearer " + "0" * 32})
+            assert r.status_code == 401
+            r = await anon.get("/", params={"t": bench.token})
+            assert r.status_code == 200 and "mb" in anon.cookies
+            assert "samesite=strict" in r.headers["set-cookie"].lower()
+            r = await anon.get("/api/status")
+            assert r.status_code == 200 and r.headers["x-frame-options"] == "DENY"
+            r = await anon.put("/api/links/m17-tst/capture", json={"on": False})
+            assert r.status_code == 403 and r.json() == {"error": "Origin must match Host"}
+            r = await anon.put("/api/links/m17-tst/capture", json={"on": False}, headers={"Origin": bench.base})
+            assert r.status_code == 200 and r.json()["capture"] is False
+
+    run(body())
+
+
+def test_status_then_a_stream_is_recorded_and_streamed(fake_reflector, tmp_path: Path) -> None:
+    async def body() -> None:
+        async with serving(fake_reflector(), tmp_path) as bench, bench.client() as c:
+            await wait_until(lambda: bench.fake.clients)
+            status = (await c.get("/api/status")).json()
+            [link] = status["links"]
+            assert link["id"] == "m17-tst" and link["state"] == "linked" and link["status"]["mode"] == "listen"
+            assert status["operator_callsign"] == "N0CALL" and status["recordings"] == 0
+            assert {d["name"] for d in status["decoders"]} == {"c2fx", "libcodec2"}
+
+            got: list[dict] = []
+            ready = asyncio.Event()
+            reader = asyncio.create_task(_events(bench, got, ready, "stream_open,stream_close"))
+            await asyncio.wait_for(ready.wait(), 5)
+            await bench.fake.send_to_clients("T", datagrams(0xAC2B))
+            await wait_until(lambda: any(e["type"] == "stream_close" for e in got))
+            reader.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await reader
+            assert [e["type"] for e in got] == ["stream_open", "stream_close"]
+            close = got[1]
+            assert close["recorded"] is True and close["whole"] is True and close["frames"] == 78
+
+            listing = (await c.get("/api/recordings")).json()
+            assert listing["total"] == 1 and listing["recordings"][0]["id"] == close["id"]
+            rec_id = close["id"]
+            report = (await c.get(f"/api/recordings/{rec_id}/report")).json()
+            assert report["schema"] == 1 and report["verdict"]["whole"] is True
+            both = (await c.get(f"/api/recordings/{rec_id}")).json()
+            assert both["card"]["id"] == rec_id and both["report"]["id"] == rec_id
+
+            r = await c.get(f"/api/recordings/{rec_id}/files/packets.ndjson")
+            assert r.status_code == 200 and r.headers["content-type"].startswith("application/x-ndjson")
+            assert len(r.text.splitlines()) == 79
+            assert (await c.get(f"/api/recordings/{rec_id}/files/payload.c2")).status_code == 200
+            assert (await c.get(f"/api/recordings/{rec_id}/files/audio.none.wav")).status_code == 404
+            assert (await c.get(f"/api/recordings/{rec_id}/files/notes.txt")).status_code == 404
+            for raw in (
+                f"/api/recordings/{rec_id}/files/..%2Fsecret",
+                f"/api/recordings/{rec_id}/files/../report.json",
+            ):
+                r = await c.get(httpx.URL(bench.base).copy_with(raw_path=raw.encode()))
+                assert r.status_code in (400, 404) and bench.token not in r.text
+            assert (await c.get("/api/recordings/20990101T000000.000Z-T-0000")).status_code == 404
+
+            r = await c.patch(f"/api/recordings/{rec_id}", json={"label": "first", "tags": ["a"]})
+            assert r.status_code == 200 and r.json()["label"] == "first"
+            card = (await c.get(f"/api/recordings/{rec_id}")).json()["card"]
+            assert card["label"] == "first" and card["tags"] == ["a"]
+            assert (await c.patch(f"/api/recordings/{rec_id}", json={"colour": "red"})).status_code == 400
+
+            assert (await c.delete(f"/api/recordings/{rec_id}")).status_code == 204
+            assert (await c.get(f"/api/recordings/{rec_id}")).status_code == 404
+            assert (await c.get("/api/recordings")).json()["total"] == 0
+
+    run(body())
+
+
+def test_capture_off_announces_but_does_not_record(fake_reflector, tmp_path: Path) -> None:
+    async def body() -> None:
+        async with serving(fake_reflector(), tmp_path) as bench, bench.client() as c:
+            await wait_until(lambda: bench.fake.clients)
+            r = await c.put("/api/links/m17-tst/capture", json={"on": False})
+            assert r.status_code == 200 and r.json()["capture"] is False
+            assert json.loads(bench.config.read_text())["links"][0]["capture"] is False
+
+            got: list[dict] = []
+            ready = asyncio.Event()
+            reader = asyncio.create_task(_events(bench, got, ready, "stream_close"))
+            await asyncio.wait_for(ready.wait(), 5)
+            await bench.fake.send_to_clients("T", datagrams(0x0B0B))
+            await wait_until(lambda: got)
+            reader.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await reader
+            assert got[0]["recorded"] is False and "id" not in got[0]
+            assert (await c.get("/api/recordings")).json()["total"] == 0
+
+    run(body())
+
+
+def test_link_routes_and_errors(fake_reflector, tmp_path: Path) -> None:
+    async def body() -> None:
+        async with serving(fake_reflector(), tmp_path, enabled=False) as bench, bench.client() as c:
+            [link] = (await c.get("/api/links")).json()
+            assert link["running"] is False and link["state"] == "stopped"
+            r = await c.post("/api/links/m17-tst/up")
+            assert r.status_code == 200
+            await wait_until(lambda: bench.fake.clients)
+            r = await c.post("/api/links/m17-tst/down")
+            assert r.status_code == 200 and r.json()["running"] is False
+
+            r = await c.post("/api/links", json={"host": "127.0.0.1", "port": 9, "module": "q", "enabled": False})
+            assert r.status_code == 201 and r.json()["id"] == "127.0.0.1-q" and r.json()["module"] == "Q"
+            assert (await c.post("/api/links", json={"id": "m17-tst", "host": "h", "module": "A"})).status_code == 409
+            r = await c.post("/api/links", json={"host": "h", "module": "AB"})
+            assert r.status_code == 400 and "module" in r.json()["error"]
+            r = await c.put("/api/links/127.0.0.1-q", json={"module": "r"})
+            assert r.status_code == 200 and r.json()["module"] == "R"
+            assert (await c.put("/api/links/127.0.0.1-q", json={"host": "x"})).status_code == 400
+            assert (await c.put("/api/links/nope", json={"capture": True})).status_code == 404
+            saved = json.loads(bench.config.read_text())["links"]
+            assert [x["id"] for x in saved] == ["m17-tst", "127.0.0.1-q"] and saved[1]["module"] == "R"
+            assert (await c.delete("/api/links/127.0.0.1-q")).status_code == 204
+            assert [x["id"] for x in json.loads(bench.config.read_text())["links"]] == ["m17-tst"]
+
+            assert (await c.get("/api/recordings", params={"limit": 501})).status_code == 400
+            assert (await c.get("/api/events", params={"types": "nonsense"})).status_code == 400
+            r = await c.get("/api/nowhere")
+            assert r.status_code == 404 and r.json() == {"error": "not found"}
+
+            spec = (await c.get("/api/openapi.json")).json()
+            paths = {(m.upper(), p) for p, ops in spec["paths"].items() for m in ops}
+            expected = {
+                ("GET", "/api/status"),
+                ("GET", "/api/links"),
+                ("POST", "/api/links"),
+                ("PUT", "/api/links/{link_id}"),
+                ("DELETE", "/api/links/{link_id}"),
+                ("POST", "/api/links/{link_id}/up"),
+                ("POST", "/api/links/{link_id}/down"),
+                ("PUT", "/api/links/{link_id}/capture"),
+                ("GET", "/api/recordings"),
+                ("GET", "/api/recordings/{rec_id}"),
+                ("GET", "/api/recordings/{rec_id}/report"),
+                ("GET", "/api/recordings/{rec_id}/files/{name}"),
+                ("PATCH", "/api/recordings/{rec_id}"),
+                ("DELETE", "/api/recordings/{rec_id}"),
+                ("GET", "/api/events"),
+            }
+            assert paths == expected
+            assert (await c.get("/docs")).status_code == 404
+
+    run(body())
+
+
+def test_a_second_serve_refuses_while_daemon_json_names_a_live_pid(tmp_path: Path) -> None:
+    data = tmp_path / "data"
+    data.mkdir()
+    write_daemon_json(data, "127.0.0.1", 8767)  # this test's own pid: alive
+    args = build_parser().parse_args(["--config", str(tmp_path / "none.json"), "serve", "--data", str(data)])
+    with pytest.raises(CliError, match="already running"):
+        asyncio.run(run_serve(args))
+    assert read_daemon_json(data)["pid"] == os.getpid()

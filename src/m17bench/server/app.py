@@ -1,0 +1,368 @@
+"""The HTTP API. ``/api/openapi.json`` is the contract; docs/reference/api.md describes it in words."""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, Query, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from m17bench.daemon import EVENT_TYPES, Daemon, DaemonError, Subscription
+from m17bench.secret import TokenSource
+from m17bench.server.auth import AuthMiddleware
+from m17bench.store.paths import PathError, inside
+from m17bench.version import __version__
+
+log = logging.getLogger(__name__)
+
+MAX_LIMIT = 500
+KEEPALIVE_S = 15.0
+FILE_TYPES = {
+    ".wav": "audio/wav",
+    ".json": "application/json",
+    ".ndjson": "application/x-ndjson",
+    ".c2": "application/octet-stream",
+}
+_FILE_NAME_RE = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}")
+
+
+# -- models -------------------------------------------------------------------------------------------------------
+
+
+class ApiError(BaseModel):
+    error: str
+
+
+class LinkStatusOut(BaseModel):
+    id: str
+    state: str
+    mode: str | None
+    host: str
+    port: int
+    module: str
+    callsign: str
+    designation: str | None
+    relinks: int
+    last_packet_mono_ns: int | None
+    refused_reason: str | None
+
+
+class ActiveStream(BaseModel):
+    stream: str
+    sid: str
+    src: str
+    dst: str
+    frames: int
+    missing: int
+
+
+class LinkOut(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    id: str
+    kind: str
+    host: str
+    port: int
+    module: str
+    capture: bool
+    enabled: bool
+    running: bool
+    state: str
+    status: LinkStatusOut | None
+    error: str | None
+    active_streams: list[ActiveStream]
+
+
+class LinkIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str | None = Field(None, description="lower-case letters, digits, '.', '_', '-'; default from host and module")
+    kind: str = "client"
+    host: str
+    port: int = 17000
+    module: str
+    capture: bool = True
+    enabled: bool = True
+
+
+class LinkChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    module: str | None = None
+    capture: bool | None = None
+    enabled: bool | None = None
+
+
+class CaptureIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    on: bool
+
+
+class DecoderOut(BaseModel):
+    name: str
+    found: bool
+    version: str | None
+    path: str | None
+    why_not: str | None
+
+
+class StatusOut(BaseModel):
+    version: str
+    operator_callsign: str | None
+    started_utc: str | None
+    links: list[LinkOut]
+    decoders: list[DecoderOut]
+    recordings: int
+
+
+class Card(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    id: str
+    link: str | None = None
+    module: str | None = None
+    src: str | None = None
+    dst: str | None = None
+    started_utc: str | None = None
+    duration_s: float | None = None
+    frames: int | None = None
+    whole: bool | None = None
+    label: str | None = None
+    notes: str | None = None
+    tags: list[str] = []
+
+
+class RecordingList(BaseModel):
+    total: int
+    offset: int
+    limit: int
+    recordings: list[Card]
+
+
+class Report(BaseModel):
+    """Report schema 1 (docs/reference/report.md); every field is passed through."""
+
+    model_config = ConfigDict(extra="allow")
+
+    id: str
+
+
+class RecordingOut(BaseModel):
+    card: Card
+    report: Report
+
+
+class RecordingPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    label: str | None = None
+    notes: str | None = None
+    tags: list[str] | None = None
+
+
+ERRORS: dict[int | str, dict[str, Any]] = {code: {"model": ApiError} for code in (400, 401, 403, 404, 409, 503)}
+
+
+# -- helpers ------------------------------------------------------------------------------------------------------
+
+
+def _error(message: str, status: int) -> JSONResponse:
+    return JSONResponse({"error": message}, status_code=status)
+
+
+def _default_link_id(host: str, module: str) -> str:
+    slug = re.sub(r"[^a-z0-9._-]+", "-", f"{host}-{module}".lower()).strip("-._")
+    return slug[:48] or "link"
+
+
+def _folder(daemon: Daemon, rec_id: str) -> Path:
+    try:
+        return daemon.store.path_of(rec_id)
+    except KeyError:
+        raise DaemonError(f"there is no recording {rec_id!r}", 404) from None
+
+
+def _sse(event: dict) -> str:
+    return f"event: {event['type']}\ndata: {json.dumps(event)}\n\n"
+
+
+async def _event_stream(sub: Subscription) -> AsyncIterator[str]:
+    try:
+        yield ": subscribed\n\n"
+        while True:
+            try:
+                event = await sub.get(KEEPALIVE_S)
+            except StopAsyncIteration:
+                return
+            yield ": keepalive\n\n" if event is None else _sse(event)
+    finally:
+        sub.close()
+
+
+# -- the app ------------------------------------------------------------------------------------------------------
+
+
+def create_app(
+    daemon: Daemon, *, bind: str = "127.0.0.1", tokens: TokenSource | None = None, manage: bool = True
+) -> FastAPI:
+    """The API for ``daemon``. With ``manage`` the app's lifespan starts and stops the daemon."""
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        if manage:
+            await daemon.start()
+        try:
+            yield
+        finally:
+            daemon.events.close()
+            if manage:
+                await daemon.stop()
+
+    app = FastAPI(
+        title="m17bench",
+        version=__version__,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url="/api/openapi.json",
+        lifespan=lifespan,
+    )
+    app.state.daemon = daemon
+    app.add_middleware(AuthMiddleware, bind=bind, tokens=tokens or TokenSource(daemon.data_dir))
+
+    @app.exception_handler(DaemonError)
+    async def daemon_error(request: Request, exc: DaemonError) -> JSONResponse:
+        return _error(str(exc), exc.status)
+
+    @app.exception_handler(RequestValidationError)
+    async def bad_request(request: Request, exc: RequestValidationError) -> JSONResponse:
+        problems = []
+        for err in exc.errors():
+            where = ".".join(str(p) for p in err.get("loc", ()) if p not in ("body", "query", "path"))
+            problems.append(f"{where}: {err.get('msg', 'invalid')}" if where else err.get("msg", "invalid"))
+        return _error("; ".join(problems) or "the request is not valid", 400)
+
+    @app.exception_handler(StarletteHTTPException)
+    async def http_error(request: Request, exc: StarletteHTTPException) -> JSONResponse:
+        words = {404: "not found", 405: "method not allowed"}.get(exc.status_code, str(exc.detail))
+        return _error(words, exc.status_code)
+
+    @app.exception_handler(Exception)
+    async def internal_error(request: Request, exc: Exception) -> JSONResponse:
+        log.exception("unhandled error on %s %s", request.method, request.url.path)
+        return _error("internal error; see the daemon's log", 500)
+
+    # -- status and links -----------------------------------------------------------------------------------------
+
+    @app.get("/api/status", response_model=StatusOut, responses=ERRORS)
+    async def status() -> dict:
+        return daemon.status()
+
+    @app.get("/api/links", response_model=list[LinkOut], responses=ERRORS)
+    async def list_links() -> list[dict]:
+        return daemon.links()
+
+    @app.post("/api/links", response_model=LinkOut, status_code=201, responses=ERRORS)
+    async def add_link(body: LinkIn) -> dict:
+        link = body.model_dump()
+        link["id"] = link["id"] or _default_link_id(body.host, body.module)
+        return await daemon.add_link(link)
+
+    @app.put("/api/links/{link_id}", response_model=LinkOut, responses=ERRORS)
+    async def change_link(link_id: str, body: LinkChange) -> dict:
+        return await daemon.update_link(link_id, body.model_dump(exclude_none=True))
+
+    @app.delete("/api/links/{link_id}", status_code=204, responses=ERRORS)
+    async def remove_link(link_id: str) -> Response:
+        await daemon.remove_link(link_id)
+        return Response(status_code=204)
+
+    @app.post("/api/links/{link_id}/up", response_model=LinkOut, responses=ERRORS)
+    async def link_up(link_id: str) -> dict:
+        return await daemon.link_up(link_id)
+
+    @app.post("/api/links/{link_id}/down", response_model=LinkOut, responses=ERRORS)
+    async def link_down(link_id: str) -> dict:
+        return await daemon.link_down(link_id)
+
+    @app.put("/api/links/{link_id}/capture", response_model=LinkOut, responses=ERRORS)
+    async def link_capture(link_id: str, body: CaptureIn) -> dict:
+        return await daemon.set_capture(link_id, body.on)
+
+    # -- recordings -----------------------------------------------------------------------------------------------
+
+    @app.get("/api/recordings", response_model=RecordingList, responses=ERRORS)
+    async def list_recordings(
+        since: str | None = None,
+        src: str | None = None,
+        issues: bool | None = None,
+        limit: int = Query(100, ge=1, le=MAX_LIMIT),
+        offset: int = Query(0, ge=0),
+    ) -> dict:
+        cards = daemon.store.list(since=since, src=src, issues=issues)
+        return {"total": len(cards), "offset": offset, "limit": limit, "recordings": cards[offset : offset + limit]}
+
+    @app.get("/api/recordings/{rec_id}", response_model=RecordingOut, responses=ERRORS)
+    async def get_recording(rec_id: str) -> dict:
+        _folder(daemon, rec_id)
+        rec = daemon.store.get(rec_id)
+        return {"card": rec.card, "report": rec.report}
+
+    @app.get("/api/recordings/{rec_id}/report", response_model=Report, responses=ERRORS)
+    async def get_report(rec_id: str) -> JSONResponse:
+        _folder(daemon, rec_id)
+        return JSONResponse(daemon.store.get(rec_id).report)
+
+    @app.get("/api/recordings/{rec_id}/files/{name}", responses=ERRORS)
+    async def get_file(rec_id: str, name: str) -> FileResponse:
+        folder = _folder(daemon, rec_id)
+        suffix = name[name.rfind(".") :] if "." in name else ""
+        if not _FILE_NAME_RE.fullmatch(name) or suffix not in FILE_TYPES:
+            raise StarletteHTTPException(404)
+        try:
+            path = inside(folder, Path(name))
+        except PathError:
+            raise StarletteHTTPException(404) from None
+        if not path.is_file():
+            raise StarletteHTTPException(404)
+        return FileResponse(path, media_type=FILE_TYPES[suffix], headers={"Cache-Control": "no-store"})
+
+    @app.patch("/api/recordings/{rec_id}", response_model=Card, responses=ERRORS)
+    async def patch_recording(rec_id: str, body: RecordingPatch) -> dict:
+        _folder(daemon, rec_id)
+        return daemon.label_recording(rec_id, label=body.label, notes=body.notes, tags=body.tags)
+
+    @app.delete("/api/recordings/{rec_id}", status_code=204, responses=ERRORS)
+    async def delete_recording(rec_id: str) -> Response:
+        _folder(daemon, rec_id)
+        daemon.remove_recording(rec_id)
+        return Response(status_code=204)
+
+    # -- events ---------------------------------------------------------------------------------------------------
+
+    @app.get("/api/events", responses={**ERRORS, 200: {"content": {"text/event-stream": {}}}})
+    async def events(types: str | None = None) -> StreamingResponse:
+        wanted = None
+        if types:
+            wanted = {t.strip() for t in types.split(",") if t.strip()}
+            unknown = wanted - EVENT_TYPES
+            if unknown:
+                raise DaemonError(f"unknown event types: {', '.join(sorted(unknown))}", 400)
+        sub = daemon.events.subscribe(wanted)
+        assert isinstance(sub, Subscription)
+        return StreamingResponse(
+            _event_stream(sub),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+        )
+
+    return app
