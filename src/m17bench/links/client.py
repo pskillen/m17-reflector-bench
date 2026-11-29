@@ -1,7 +1,8 @@
-"""A listen-only reflector client link (Part II).
+"""A reflector client link (Part II), listen-only unless sending is armed.
 
 The link sends only ``LSTN``, ``CONN``, ``PONG`` and ``DISC``, all through ``ClientLink._send_control``. It has no way
-to send a stream or packet-mode datagram.
+to send a stream or packet-mode datagram. In talk mode (``set_talk(True)``, while the transmit guard is armed) it links
+with ``CONN`` and lends its socket to the guard through ``_tx_endpoint()``; only ``tx/guard.py`` writes to it.
 """
 
 from __future__ import annotations
@@ -105,6 +106,8 @@ class ClientLink:
         self._reply: asyncio.Future[str] | None = None
         self._disc_ack = asyncio.Event()
         self._kicked = asyncio.Event()
+        self._talk = False  # talk mode wanted: link with CONN only
+        self._retalk = False  # the watch ended for a mode change: DISC before relinking
         self.dropped = 0  # datagrams from anyone but the reflector
 
     # -- public -----------------------------------------------------------------------------------------------------
@@ -122,16 +125,26 @@ class ClientLink:
             with contextlib.suppress(asyncio.CancelledError):
                 await self._task
         if self._transport is not None and self._state == LinkState.LINKED:
-            self._disc_ack.clear()
-            for _ in range(self._timers.disc_tries):
-                self._send_control(build_disc(self._callsign))
-                try:
-                    await asyncio.wait_for(self._disc_ack.wait(), self._timers.disc_retry_s)
-                    break
-                except TimeoutError:
-                    continue
+            await self._disc()
         self._close()
         self._update(state=LinkState.STOPPED)
+
+    async def set_talk(self, talk: bool) -> None:
+        """Link with ``CONN`` only (mode ``talk``) while ``talk``; otherwise ``LSTN`` with the fallback as configured.
+
+        A linked link in the wrong mode sends ``DISC`` and relinks in the background; a ``conn-fallback`` link that
+        becomes talk only changes its mode. Watch ``status()`` for the new mode.
+        """
+        if talk == self._talk:
+            return
+        self._talk = talk
+        if self._state == LinkState.LINKED and talk and self._mode == "conn-fallback":
+            self._update(mode="talk")
+        elif self._state == LinkState.LINKED:
+            self._retalk = True
+            self._kicked.set()
+        elif self._state == LinkState.REFUSED and self._task is not None:
+            self._task = asyncio.create_task(self._run(), name=f"link-{self._id}")
 
     def status(self) -> LinkStatus:
         return LinkStatus(
@@ -146,6 +159,7 @@ class ClientLink:
             relinks=self._relinks,
             last_packet_mono_ns=self._last_rx_ns,
             refused_reason=self._refused_reason,
+            peer_address=str(self._peer[0]) if self._peer is not None else None,
         )
 
     # -- the link sequence ------------------------------------------------------------------------------------------
@@ -158,9 +172,18 @@ class ClientLink:
                 self._close()
                 self._update(state=LinkState.REFUSED)
                 return
-            await self._watch()
+            if self._talk and self._mode == "conn-fallback":
+                self._update(mode="talk")
+            if self._mode_wanted():
+                await self._watch()
+            else:
+                self._retalk = True
+            if self._retalk:
+                self._retalk = False
+                await self._disc()
+            else:
+                self._relinks += 1
             self._close()
-            self._relinks += 1
             self._update(state=LinkState.RELINKING, mode=None)
 
     async def _open(self) -> None:
@@ -182,7 +205,17 @@ class ClientLink:
             self._kicked.clear()
             return
 
+    def _mode_wanted(self) -> bool:
+        """Whether the linked mode matches what is wanted (talk asked for while an ``LSTN`` was in flight, say)."""
+        return (self._mode == "talk") == self._talk
+
     async def _link_sequence(self) -> bool:
+        if self._talk:
+            if await self._request(build_conn(self._callsign, self._module)):
+                self._update(state=LinkState.LINKED, mode="talk", refused_reason=None)
+                return True
+            self._refused_reason = f"the reflector refused module {self._module}"
+            return False
         if await self._request(build_lstn(self._callsign, self._module)):
             self._update(state=LinkState.LINKED, mode="listen", refused_reason=None)
             return True
@@ -260,6 +293,28 @@ class ClientLink:
             raise ControlSendRefused(f"a client link sends only LSTN, CONN, PONG and DISC, not {bytes(data[:4])!r}")
         if self._transport is not None and self._peer is not None:
             self._transport.sendto(data, self._peer)
+
+    def _tx_endpoint(self) -> tuple[asyncio.DatagramTransport, tuple[Any, ...]] | None:
+        """The socket and peer for the transmit guard: present only while ``LINKED`` in mode ``talk``.
+
+        Private: only ``LinkRuntime.target()`` hands it to ``tx/guard.py``, the one transmit path.
+        """
+        if self._state != LinkState.LINKED or self._mode != "talk":
+            return None
+        if self._transport is None or self._peer is None:
+            return None
+        return self._transport, self._peer
+
+    async def _disc(self) -> None:
+        """``DISC`` every ``disc_retry_s`` until acknowledged or ``disc_tries`` sent."""
+        self._disc_ack.clear()
+        for _ in range(self._timers.disc_tries):
+            self._send_control(build_disc(self._callsign))
+            try:
+                await asyncio.wait_for(self._disc_ack.wait(), self._timers.disc_retry_s)
+                return
+            except TimeoutError:
+                continue
 
     # -- internals --------------------------------------------------------------------------------------------------
 

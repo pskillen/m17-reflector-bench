@@ -32,7 +32,7 @@ class LinkStatus:
 
     id: str
     state: LinkState
-    mode: str | None  # "listen" | "conn-fallback"
+    mode: str | None  # "listen" | "conn-fallback" | "talk"
     host: str
     port: int
     module: str
@@ -41,3 +41,4 @@ class LinkStatus:
     relinks: int
     last_packet_mono_ns: int | None
     refused_reason: str | None
+    peer_address: str | None = None  # the reflector's resolved address

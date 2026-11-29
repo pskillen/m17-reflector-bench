@@ -5,7 +5,8 @@
 A client link joins one module of one reflector and receives what passes through it. It is **listen-only by
 construction**: the link can send only `LSTN`, `CONN`, `PONG` and the 10-byte `DISC`, all through one private method
 that raises `ControlSendRefused` on anything else. It has no method that sends a stream (`M17 `) or packet-mode
-(`M17P`) datagram. Protocol facts: [protocol sources](../../reference/protocol-sources.md) (Part II).
+(`M17P`) datagram. While sending is armed the link switches to talk mode (below) and lends its socket to the
+[transmit guard](../transmit/README.md), the one transmit path. Protocol facts: [protocol sources](../../reference/protocol-sources.md) (Part II).
 
 ## Callsign
 
@@ -26,14 +27,28 @@ two letters, one or two digits, one to four letters, then an optional suffix aft
 | `stopped`   | `stop()` finished                                                                        |
 
 `LinkStatus` also carries the mode, the reflector's designation (read from its `PING`s, such as `M17-M17`), the relink
-count and the monotonic time of the last packet received.
+count, the monotonic time of the last packet received and the reflector's resolved address (`peer_address`).
+
+## Modes
+
+| Mode            | Sent to link | When                                                                    |
+| --------------- | ------------ | ----------------------------------------------------------------------- |
+| `listen`        | `LSTN`       | Disarmed, and the reflector accepts a listen-only link                  |
+| `conn-fallback` | `CONN`       | Disarmed, the reflector refused `LSTN` and `lstn_fallback` is on         |
+| `talk`          | `CONN` only  | Sending is armed (`set_talk(True)`)                                     |
+
+`set_talk(talk)` changes the wanted mode. A linked link in the wrong mode sends `DISC` (retried as on stop), then runs
+the link sequence again; that is not counted as a relink. A `conn-fallback` link becoming talk is already a `CONN`
+client, so only its mode changes. A link left `refused` tries again when the mode changes. Only a link `linked` in
+mode `talk` has a transmit endpoint (the private `_tx_endpoint()`, which only the daemon's `LinkRuntime.target()`
+hands to the guard); `listen` and `conn-fallback` never do.
 
 ## Listen-only and the fallback
 
 The link first asks for a listen-only link with `LSTN` (mode `listen`). If the reflector refuses it and `lstn_fallback`
 is on (the default), the link asks again with `CONN` (mode `conn-fallback`). A `CONN` client is a full client in the
 reflector's eyes, so the reflector would accept streams from it; the bench still sends none, because the link has no
-way to. Turn the fallback off to insist on listen-only.
+way to. Turn the fallback off to insist on listen-only while disarmed.
 
 The fallback is a per-link config key, `lstn_fallback` (default `true`), settable in the config file, through
 `PUT /api/links/{id}` (a change relinks a running link) and, for the foreground command, with

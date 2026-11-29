@@ -254,7 +254,60 @@ def test_control_send_allows_the_client_packets() -> None:
 
 def test_link_has_no_public_send() -> None:
     public = {name for name in dir(ClientLink) if not name.startswith("_")}
-    assert public == {"start", "stop", "status"}
+    assert public == {"start", "stop", "status", "set_talk"}
+
+
+def test_talk_links_with_conn_and_back_to_listen(fake_reflector: Factory) -> None:
+    async def body() -> None:
+        async with Session(fake_reflector()) as s:
+            await s.linked()
+            assert s.link.status().mode == "listen" and s.link._tx_endpoint() is None
+            assert s.link.status().peer_address == "127.0.0.1"
+            await s.link.set_talk(True)
+            await wait_until(lambda: s.state == LinkState.LINKED and s.link.status().mode == "talk")
+            assert s.fake.count(b"CONN") == 1 and s.fake.count(b"DISC") == 1
+            assert next(iter(s.fake.clients.values()))[0] == "CONN"
+            endpoint = s.link._tx_endpoint()
+            assert endpoint is not None and tuple(endpoint[1][:2]) == (s.link.status().host, s.link.status().port)
+            lstn_before = s.fake.count(b"LSTN")
+            await s.link.set_talk(False)
+            await wait_until(lambda: s.state == LinkState.LINKED and s.link.status().mode == "listen")
+            assert s.fake.count(b"DISC") == 2 and s.fake.count(b"LSTN") == lstn_before + 1
+            assert s.link._tx_endpoint() is None
+            assert s.link.status().relinks == 0
+        magics = {d[:4] for d, _ in s.fake.received}
+        assert magics <= {b"LSTN", b"CONN", b"PONG", b"DISC"}
+
+    asyncio.run(body())
+
+
+def test_conn_fallback_becoming_talk_only_changes_mode(fake_reflector: Factory) -> None:
+    async def body() -> None:
+        async with Session(fake_reflector(accept_lstn=False)) as s:
+            await s.linked()
+            assert s.link.status().mode == "conn-fallback" and s.link._tx_endpoint() is None
+            conns = s.fake.count(b"CONN")
+            await s.link.set_talk(True)
+            assert s.link.status().mode == "talk" and s.link._tx_endpoint() is not None
+            assert s.fake.count(b"CONN") == conns and s.fake.count(b"DISC") == 0
+
+    asyncio.run(body())
+
+
+def test_without_fallback_and_not_talking_no_conn_is_sent(fake_reflector: Factory) -> None:
+    async def body() -> None:
+        async with Session(fake_reflector(accept_lstn=False), lstn_fallback=False) as s:
+            await wait_until(lambda: s.state == LinkState.REFUSED)
+            await s.link.set_talk(False)  # unchanged: nothing happens
+            await asyncio.sleep(0.15)
+            assert s.state == LinkState.REFUSED and s.fake.count(b"CONN") == 0
+            await s.link.set_talk(True)  # armed: a refused link tries again, with CONN
+            await wait_until(lambda: s.link.status().mode == "talk")
+            await s.link.set_talk(False)
+            await wait_until(lambda: s.state == LinkState.REFUSED)
+            assert s.link._tx_endpoint() is None
+
+    asyncio.run(body())
 
 
 def test_timer_defaults() -> None:
