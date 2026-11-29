@@ -14,7 +14,10 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.parse import urlencode
 
+from m17bench.netaddr import is_lan_or_loopback
+
 DAEMON_JSON = "daemon.json"
+PLAIN_HTTP_LAN = "plain HTTP on a LAN address sends the token unencrypted"
 
 
 class BindError(ValueError):
@@ -25,7 +28,7 @@ def bind_address(value: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
     """``value`` as one numeric loopback or private address to listen on, or ``BindError`` in plain words.
 
     Refuses every-interface addresses (``*``, empty, ``0.0.0.0``, ``::``), names, scoped or IPv4-mapped IPv6, and
-    anything that is neither loopback nor private.
+    anything outside ``netaddr.LAN_NETWORKS`` (the ranges the bench CA can vouch for).
     """
     wildcard_error = "refusing to listen on every interface: name one LAN address, e.g. --lan 192.168.1.20"
     if value in ("*", ""):
@@ -38,7 +41,7 @@ def bind_address(value: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
         raise BindError(wildcard_error)
     if isinstance(address, ipaddress.IPv6Address) and (address.scope_id or address.ipv4_mapped):
         raise BindError(f"use an unscoped IPv6 address or a native IPv4 address: {value}")
-    if not address.is_loopback and (not address.is_private or address.is_multicast or address.is_reserved):
+    if not is_lan_or_loopback(str(address)):
         raise BindError(f"refusing to listen on {value}: use a private LAN or loopback address")
     return address
 

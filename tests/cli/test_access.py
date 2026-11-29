@@ -135,3 +135,11 @@ def test_tls_commands(tmp_path: Path, capsys) -> None:
 
     code, out, _ = _run(capsys, *base, "show", "--json", "--data", str(data))
     assert code == 0 and json.loads(out)["fingerprint"] != shown["fingerprint"]
+
+
+def test_pair_warns_about_plain_http_on_a_lan_address(tmp_path: Path, capsys) -> None:
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"http": {"bind": "192.168.1.20", "tls": "off"}}))
+    code, out, err = _run(capsys, "--config", str(config), "pair", "--no-qr", "--data", str(tmp_path / "data"))
+    assert code == 0 and out.startswith("http://192.168.1.20:")
+    assert "warning: plain HTTP on a LAN address sends the token unencrypted" in err

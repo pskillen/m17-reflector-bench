@@ -168,6 +168,8 @@ def load_config(path: Path) -> Config:
             raise ConfigError(f"{path}: http.bind must be an address")
         if config.http["tls"] not in TLS_SETTINGS:
             raise ConfigError(f"{path}: http.tls must be auto, on or off")
+        if not isinstance(config.http.get("allow_plain_http", False), bool):
+            raise ConfigError(f"{path}: http.allow_plain_http must be true or false")
     return config
 
 

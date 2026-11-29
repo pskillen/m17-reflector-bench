@@ -13,9 +13,11 @@ from cryptography.hazmat.primitives import hashes
 
 from m17bench import tls
 from m17bench.config import resolve_tls
+from m17bench.netaddr import LAN_NETWORKS, is_lan_or_loopback
 from m17bench.server.runtime import BindError, bind_address
 
 REFUSED = ["0.0.0.0", "::", "*", "", "8.8.8.8", "fe80::1%eth0", "::ffff:192.168.1.20", "localhost", "224.0.0.1"]
+OUTSIDE_THE_CA = ["169.254.1.1", "fe80::1", "198.18.0.1", "192.0.2.1", "fc00::1"]  # private, but not the CA's ranges
 ACCEPTED = ["127.0.0.1", "192.168.1.20", "10.1.2.3", "172.16.0.9", "fd00::1", "::1"]
 
 
@@ -41,10 +43,19 @@ def test_check_bind_accepts_the_permitted_ranges(value: str) -> None:
     tls.check_bind(value)
 
 
-def test_link_local_passes_the_bind_rule_but_not_https() -> None:
-    bind_address("169.254.1.1")
+@pytest.mark.parametrize("value", OUTSIDE_THE_CA)
+def test_the_bind_rule_is_the_cas_ranges(value: str) -> None:
+    assert not is_lan_or_loopback(value)
+    with pytest.raises(BindError, match="private LAN or loopback"):
+        bind_address(value)
     with pytest.raises(tls.TlsError):
-        tls.check_bind("169.254.1.1")
+        tls.check_bind(value)
+
+
+def test_lan_networks_are_the_ca_constraints() -> None:
+    assert tls.PERMITTED_NETWORKS == LAN_NETWORKS
+    assert all(is_lan_or_loopback(value) for value in ACCEPTED)
+    assert not is_lan_or_loopback("m17.example") and not is_lan_or_loopback("8.8.8.8")
 
 
 def test_resolve_tls() -> None:

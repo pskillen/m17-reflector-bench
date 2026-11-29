@@ -39,4 +39,4 @@ and `daemon.json` is removed.
 ## Access
 
 The API answers on `127.0.0.1`, or on the one address given with `serve --lan` ([LAN access](../lan-access/README.md)), and only to requests that carry the token: `Authorization: Bearer <token>` for
-scripts, or a browser cookie set by opening the pairing link that `serve` prints. See [API](../../reference/api.md#auth).
+scripts, or a browser cookie set by opening the pairing link from `m17bench pair` (`serve` prints it too, on a terminal). See [API](../../reference/api.md#auth).

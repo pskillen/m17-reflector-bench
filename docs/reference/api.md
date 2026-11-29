@@ -9,7 +9,7 @@ Route paths and JSON field names are public from this release on. Behaviour: [da
 Every request is checked in this order:
 
 1. **Host.** The `Host` header must be exactly the listen address (`[...]` for IPv6), `127.0.0.1` or `localhost`, with
-   an optional port; otherwise 400
+   the listening port or no port; otherwise 400
    `Invalid Host`. This stops DNS-rebinding pages.
 2. **Pairing.** `GET <any path>?t=<token>` with the right token answers a small page that sets the `mb` cookie
    (HttpOnly, SameSite=Strict, an HMAC of the token, never the token itself) and redirects to the same path without
@@ -28,7 +28,7 @@ curl -H "Authorization: Bearer $(cat ~/.local/share/m17-reflector-bench/secret)"
 ## Errors
 
 Errors are JSON `{"error": "<plain words>"}`: 400 for a bad request (a body or query that does not validate, an
-unknown field, a link field that cannot change), 401/403 as above, 404 for an unknown link, recording, file or route,
+unknown field, a link field that cannot change), 401/403 as above, 404 for an unknown link, recording (`no such recording`, without echoing the id), file or route,
 409 for a link id already taken or a link that cannot start (no operator callsign), 503 for an unreadable secret. An
 unexpected failure is 500 `internal error` with the detail only in the daemon's log.
 

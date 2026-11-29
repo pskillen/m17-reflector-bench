@@ -217,7 +217,7 @@ def _folder(daemon: Daemon, rec_id: str) -> Path:
     try:
         return daemon.store.path_of(rec_id)
     except KeyError:
-        raise DaemonError(f"there is no recording {rec_id!r}", 404) from None
+        raise DaemonError("no such recording", 404) from None
 
 
 def _sse(event: dict) -> str:
@@ -273,7 +273,7 @@ def create_app(
     )
     app.state.daemon = daemon
     app.state.bind, app.state.port, app.state.tls = bind, port, tls
-    app.add_middleware(AuthMiddleware, bind=bind, tokens=tokens or TokenSource(daemon.data_dir))
+    app.add_middleware(AuthMiddleware, bind=bind, tokens=tokens or TokenSource(daemon.data_dir), port=port)
 
     @app.exception_handler(DaemonError)
     async def daemon_error(request: Request, exc: DaemonError) -> JSONResponse:
