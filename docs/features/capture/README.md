@@ -1,7 +1,7 @@
 # Capture
 
 **Status:** shipped: `m17bench capture` in the foreground, the recording store, offline `report`/`recordings`
-commands, `.m17s` import and a WAV per decoder ([codecs](../codecs/README.md)). The [daemon](../daemon/README.md) runs the same capture for every configured link; retention comes later.
+commands, `.m17s` import and a WAV per decoder ([codecs](../codecs/README.md)). The [daemon](../daemon/README.md) runs the same capture for every configured link, and retention by age and size.
 
 `m17bench capture --host <reflector> --module <module>` links to one module with a [client link](../client-link/README.md)
 (listen-only: it sends only `LSTN`, `PONG` and `DISC`, or `CONN` if the reflector refuses listen-only) and records each
@@ -19,11 +19,25 @@ Ctrl-C or SIGTERM writes any stream still open (its `ended_by` is `stopped`, or 
 the list; others are assembled and dropped, never written. Empty means keep everything. A stream whose source is the
 operator's own callsign is marked `self`.
 
+## Retention
+
+By default every recording is kept. Two config keys limit that:
+
+- `capture.retention_days`: delete recordings that started more than this many days ago.
+- `capture.max_gb`: then delete the oldest until the whole `recordings/` tree is at most this many (decimal)
+  gigabytes.
+
+Recordings go oldest first, and one with a label or a tag is never deleted (it does not count as freed space either,
+so a tree full of labelled recordings can stay over `max_gb`). The daemon prunes when it starts and every hour,
+announcing each removal as `recording_deleted`; `m17bench recordings prune [--dry-run]` does it on demand, through
+the daemon when it is running.
+
 ## Other people's data
 
-A reflector module carries other operators' transmissions. Recordings hold their callsigns, any text they send and,
-once decoded, their voices. Keep recordings on your own machine, use `--only-sources` when you only need your own
-streams, and do not publish recordings of others. The repository never holds real recordings.
+A reflector module carries other operators' transmissions. Recordings keep their callsigns, any text they send and,
+once decoded, their voices. Keep recordings on your own machine and do not publish recordings of others. Two settings
+limit what you hold: `capture.only_sources` (or `--only-sources`) keeps only the streams you need, and retention
+deletes the rest after a while. The repository never holds real recordings.
 
 ## Import
 

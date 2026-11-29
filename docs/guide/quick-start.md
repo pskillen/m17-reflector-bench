@@ -34,5 +34,19 @@ uv run m17bench recordings ls
 uv run m17bench report <id>
 ```
 
-`report` exits 1 when the stream was not whole. Add `--json` to any of these for machine-readable output; see the
+`report` exits 1 when the stream was not whole.
+
+## Run the daemon
+
+`capture` holds one link in the foreground. The daemon holds every link you configure, records them, and answers the
+CLI (and later the web view):
+
+```bash
+uv run m17bench serve                                        # leave it running
+uv run m17bench link add --host <reflector> --module <module> # in another terminal; saved to the config
+uv run m17bench status
+uv run m17bench watch                                        # one JSON event per line; Ctrl-C to stop
+```
+
+`m17bench wait --stream --from <your call>` waits for your next transmission and prints its report. Add `--json` to any of these for machine-readable output; see the
 [CLI reference](../reference/cli.md).

@@ -9,8 +9,17 @@ file gives the defaults. Every command that touches recordings takes `--data DIR
 | Code | Meaning |
 | ---- | ------- |
 | 0 | Done |
-| 1 | A negative answer: `report` of a recording that is not whole, `compare` of streams that differ |
-| 2 | An error: bad arguments, no callsign, an unknown recording, a refused link |
+| 1 | A negative answer: `report` of a recording that is not whole, `compare` of streams that differ, `wait` that timed out |
+| 2 | An error: bad arguments, no callsign, an unknown recording or link, a refused link, no daemon for a daemon command |
+
+## Daemon or store
+
+`status`, `link`, `capture on|off`, `wait` and `watch` talk to the running [daemon](../features/daemon/README.md),
+found through `<data>/daemon.json` and the token in `<data>/secret`. With no daemon they exit 2 with "the daemon is
+not running: start it with `m17bench serve`". The `recordings` commands and `report <id>` go through the daemon's
+[API](api.md) when one is running on the data dir (so the web view and `watch` see changes), and read the store
+directly when none is; the output is the same either way. `import`, `decode`, `compare` and `reanalyse` always work on
+the store directly.
 
 ## `--json`
 
@@ -27,6 +36,15 @@ stderr.
 | `recordings show <id> [--json]` | The card and the report; JSON is `{"card": ..., "report": ...}` |
 | `recordings label <id> [--label L] [--notes N] [--tag T ...]` | Sets the label, notes or tags (`--tag` repeated replaces the tags) |
 | `recordings rm <id> --yes` | Deletes the recording; without `--yes` it refuses (exit 2) |
+| `recordings report <id> [--json]` | As `report <id>`: the report in words or JSON; exit 1 when not whole |
+| `recordings files <id> [--get NAME [-o PATH]] [--json]` | Lists the recording's files (`packets.ndjson`, `payload.c2`, the WAVs, `report.json`, `recording.json`); JSON `{"id", "files": [...]}`. `--get` copies one out (default: `NAME` in the current folder); JSON `{"id", "file", "path"}` |
+| `recordings prune [--dry-run] [--json]` | Applies [retention](../features/capture/README.md#retention) now: deletes recordings older than `capture.retention_days`, then the oldest until the tree fits `capture.max_gb`, never a labelled or tagged one. One `removed <id>` line each (`would remove` with `--dry-run`); JSON `{"removed": [id, ...], "dry_run": bool}` |
+| `status [--json]` | The daemon: version, operator, decoders, recording count and one line per link (`id  host:port module M  state  recording`). JSON is the `GET /api/status` object |
+| `link add --host H --module T [--port 17000] [--id ID] [--no-capture] [--json]` | Adds a link to the daemon (saved to the config) and starts it. `--id` defaults to `<host>-<module>` in lower case. JSON is the [link object](api.md#routes) |
+| `link rm\|up\|down <id> [--json]` | Removes, starts or stops a link. `up`/`down` do not change `enabled` in the config. JSON: the link object, or `{"removed": id}` for `rm` |
+| `capture on\|off [--link ID] [--json]` | Turns recording on or off for one link, or every link without `--link`; saved as each link's `capture`. One line (or link object) per link |
+| `wait --stream [--from CALL] [--link ID] [--timeout 60] [--json]` | Waits for the next stream the daemon **records** that matches (source callsign, any case; link id), then prints its report in words or JSON. Exit 0, or 1 when the timeout passes. Subscribe first, then transmit: a stream that closed before `wait` started is not seen |
+| `watch [--types a,b]` | Prints every daemon event as one JSON object per line until Ctrl-C (exit 0). Types are those of the [event stream](../features/daemon/README.md#events) |
 | `import <file\|dir> [--module T] [--json]` | Imports `.m17s` files; prints one line (or one `recording` event) per recording. Each gets the WAVs `capture` would give it |
 | `decoders [--json]` | Lists the [codec](../features/codecs/README.md) backends, `c2fx` then `libcodec2`; with `--json` one `{"name", "found", "version", "path", "why_not"}` per line |
 | `decode <id\|folder\|file.m17s\|file.c2\|file.bin> [--decoder NAME] [-o out.wav]` | Decodes to a WAV with the named backend, else the first found; default output `<name>.<decoder>.wav` in the current folder. Exit 2 when no decoder is found |
@@ -38,7 +56,7 @@ stderr.
 
 ```json
 {"operator_callsign": "N0CALL", "link_suffix": "B", "data_dir": "~/m17-data",
- "capture": {"only_sources": []}, "codec": {"c2fx_cli": null, "libcodec2": "auto"},
+ "capture": {"only_sources": [], "retention_days": null, "max_gb": null}, "codec": {"c2fx_cli": null, "libcodec2": "auto"},
  "links": [{"id": "m17-xxx-t", "kind": "client", "host": "<reflector>", "port": 17000, "module": "T",
             "capture": true, "enabled": true}],
  "http": {"bind": "127.0.0.1", "port": 8770}}
@@ -51,4 +69,21 @@ stderr.
 The callsign comes from `--callsign`, else `operator_callsign`; with neither, `capture` exits 2 with "set a callsign:
 --callsign or operator_callsign in config". `--only-sources` overrides `capture.only_sources`. `codec.c2fx_cli` names a c2fx
 `build` folder (the `M17BENCH_C2FX_CLI` environment variable overrides it); `codec.libcodec2` is `"auto"`, a library
-path, or `"off"`. Unknown keys are kept when the bench saves the file.
+path, or `"off"`. `capture.retention_days` (whole days) and `capture.max_gb` (decimal gigabytes of the whole
+`recordings/` tree) turn on [retention](../features/capture/README.md#retention); `null`, the default, keeps
+everything. Unknown keys are kept when the bench saves the file.
+
+## Worked example: link, wait, report
+
+```bash
+m17bench serve &                                   # the daemon; prints its address and a pairing link
+m17bench link add --host <reflector> --module T    # id <reflector>-t, linked listen-only, recording
+m17bench status
+m17bench wait --stream --from N0CALL --timeout 120 --json > report.json &
+# ... key up as N0CALL on module T from a radio or hotspot ...
+wait %2 && jq .verdict report.json                # exit 0: the report of the recorded stream
+m17bench recordings files "$(jq -r .id report.json)" --get packets.ndjson
+```
+
+An agent does the same: start `wait` before transmitting, then read the report it prints; exit 1 means nothing
+matching was recorded in time.

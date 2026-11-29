@@ -48,6 +48,7 @@ unexpected failure is 500 `internal error` with the detail only in the daemon's 
 | `GET /api/recordings/{id}/files/{name}` | One file of the recording: `.wav` (`audio/wav`), `.json`, `.ndjson`, `.c2` (`application/octet-stream`). Any other name, a path, or a file that is not there is 404 |
 | `PATCH /api/recordings/{id}` | `{"label"?, "notes"?, "tags"?}`; an empty string clears a field. Answers the new card |
 | `DELETE /api/recordings/{id}` | Delete the recording; 204 |
+| `POST /api/recordings/prune` | `{"dry_run"?: false}`: apply the config's [retention](../features/capture/README.md#retention) now → `{"removed": [id, ...], "dry_run"}`; each removal is announced as `recording_deleted` |
 | `GET /api/events` | Server-Sent Events, below |
 
 Cards and the recording folder are described in [recording format](recording-format.md).

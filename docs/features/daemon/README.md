@@ -1,8 +1,9 @@
 # Daemon
 
 **Status:** shipped: `m17bench serve` runs every configured link in one process, records their streams and serves
-the [HTTP API](../../reference/api.md) on `127.0.0.1`. CLI client commands, the LAN option and the web view come
-later.
+the [HTTP API](../../reference/api.md) on `127.0.0.1`; the CLI controls it (`status`, `link`, `capture on|off`,
+`wait`, `watch`, see [CLI](../../reference/cli.md#daemon-or-store)) and it applies
+[retention](../capture/README.md#retention) at start and hourly. The LAN option and the web view come later.
 
 ## One process owns every socket
 
@@ -19,7 +20,7 @@ Nothing the daemon does sends a stream: links send only `LSTN`, `CONN`, `PONG` a
 Each link has `capture` (default on). With it on, every stream that closes is written to the recording store, subject
 to `capture.only_sources`. With it off, streams are still assembled and announced on the event stream
 (`stream_open`, `stream_progress`, `stream_close` with `recorded: false`) but nothing is written. Change it with
-`PUT /api/links/{id}/capture`.
+`PUT /api/links/{id}/capture`, or `m17bench capture on|off [--link ID]`.
 
 ## Where state lives
 
