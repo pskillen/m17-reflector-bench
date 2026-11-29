@@ -9,14 +9,18 @@ from __future__ import annotations
 import argparse
 from collections.abc import Sequence
 
+from m17bench.cli import capture, offline
 from m17bench.version import __version__
 
-COMMAND_MODULES: list = []
+COMMAND_MODULES: list = [capture, offline]
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="m17bench", description="M17 reflector bench")
     parser.add_argument("--version", action="version", version=__version__)
+    parser.add_argument(
+        "--config", metavar="FILE", help="config file (default ~/.config/m17-reflector-bench/config.json)"
+    )
     subparsers = parser.add_subparsers(dest="command", metavar="<command>")
     for module in COMMAND_MODULES:
         module.register(subparsers)
