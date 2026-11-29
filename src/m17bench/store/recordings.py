@@ -24,6 +24,7 @@ from m17bench.streams.assembler import Arrival, Received, Stream
 PACKETS = "packets.ndjson"
 PAYLOAD = "payload.c2"
 REPORT = "report.json"
+PREV_REPORT = "report.prev.json"
 CARD = "recording.json"
 PARTIAL = ".partial"
 
@@ -88,6 +89,36 @@ def load_stream(recording_dir: Path) -> Stream:
     return Stream(card.get("link", "unknown"), first.arrival.peer, first.packet.sid, packets, ended_by)
 
 
+def _build_report(
+    folder: Path,
+    stream: Stream,
+    rec_id: str,
+    *,
+    module: str | None,
+    self_: bool,
+    synthetic_timing: bool,
+    extra: dict | None,
+    derive: Derive | None,
+) -> dict:
+    """Write ``payload.c2`` (and whatever ``derive`` writes) into ``folder``, then write and return the report."""
+    frames = codec_frames(stream)
+    (folder / PAYLOAD).write_bytes(b"".join(f for f in frames if f is not None))
+    report = analyse(stream, module=module, synthetic_timing=synthetic_timing)
+    report["self"] = self_
+    report = {"id": rec_id, **report}
+    report["files"] = {"packets": PACKETS, "c2": PAYLOAD, "wav": {}}
+    report["decoders"] = {}
+    if extra:
+        report.update(extra)
+    if derive is not None:
+        derived = derive(folder, frames) or {}
+        report["files"]["wav"].update(derived.get("wav", {}))
+        report["decoders"].update(derived.get("decoders", {}))
+        report.update({k: v for k, v in derived.items() if k not in ("wav", "decoders")})
+    _write_json(folder / REPORT, report)
+    return report
+
+
 class RecordingStore:
     """Recordings under ``<data_dir>/recordings``. Ids look like ``20261129T154532.086Z-T-ac2b``."""
 
@@ -130,22 +161,16 @@ class RecordingStore:
                     fh.write(json.dumps(row) + "\n")
             (partial / PACKETS).chmod(0o444)
 
-            frames = codec_frames(stream)
-            (partial / PAYLOAD).write_bytes(b"".join(f for f in frames if f is not None))
-
-            report = analyse(stream, module=module, synthetic_timing=synthetic_timing)
-            report["self"] = self_
-            report = {"id": rec_id, **report}
-            report["files"] = {"packets": PACKETS, "c2": PAYLOAD, "wav": {}}
-            report["decoders"] = {}
-            if extra:
-                report.update(extra)
-            if derive is not None:
-                derived = derive(partial, frames) or {}
-                report["files"]["wav"].update(derived.get("wav", {}))
-                report["decoders"].update(derived.get("decoders", {}))
-                report.update({k: v for k, v in derived.items() if k not in ("wav", "decoders")})
-            _write_json(partial / REPORT, report)
+            report = _build_report(
+                partial,
+                stream,
+                rec_id,
+                module=module,
+                self_=self_,
+                synthetic_timing=synthetic_timing,
+                extra=extra,
+                derive=derive,
+            )
 
             card = {
                 "id": rec_id,
@@ -247,6 +272,39 @@ class RecordingStore:
             card["tags"] = list(tags)
         _write_json(path / CARD, card)
         return card
+
+    def reanalyse(self, id: str, *, derive: Derive | None = None) -> Recording:
+        """Rebuild a recording's report, payload and WAVs from ``packets.ndjson``. The previous report is kept as
+        ``report.prev.json``; old ``audio.*.wav`` files are removed first. The card's derived fields are refreshed;
+        its label, notes and tags are kept."""
+        path = self.path_of(id)
+        card = _read_json(path / CARD)
+        old = _read_json(path / REPORT)
+        stream = load_stream(path)
+        shutil.copyfile(path / REPORT, path / PREV_REPORT)
+        for wav in path.glob("audio.*.wav"):
+            wav.unlink()
+        extra = {k: old[k] for k in ("import",) if k in old}
+        report = _build_report(
+            path,
+            stream,
+            id,
+            module=card.get("module"),
+            self_=bool(card.get("self", old.get("self", False))),
+            synthetic_timing=card.get("timing") == "synthetic",
+            extra=extra,
+            derive=derive,
+        )
+        card.update(
+            src=report["src"],
+            dst=report["dst"],
+            started_utc=report["started_utc"],
+            duration_s=report["duration_s"],
+            frames=report["frames"]["ok"],
+            whole=report["verdict"]["whole"],
+        )
+        _write_json(path / CARD, card)
+        return Recording(id, path, card, report)
 
     def remove(self, id: str) -> None:
         shutil.rmtree(self.path_of(id))

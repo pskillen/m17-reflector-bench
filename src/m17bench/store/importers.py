@@ -45,9 +45,9 @@ def _self_flag(path: Path) -> bool:
         return False
 
 
-def _import_file(
-    path: Path, store: RecordingStore, *, module: str | None, link: str, derive: Derive | None
-) -> Recording:
+def read_m17s(path: Path, *, link: str = "import") -> tuple[Stream, int]:
+    """The stream in one ``.m17s`` file and its count of bad lines, without storing it."""
+    path = Path(path)
     start_ns = _start_ns(path)
     packets: list[Received] = []
     bad = 0
@@ -69,7 +69,13 @@ def _import_file(
     if not packets:
         raise M17sImportError(f"{path.name}: no valid stream packets ({bad} bad lines)")
     ended_by = "end_bit" if any(r.packet.last for r in packets) else "stopped"
-    stream = Stream(link, IMPORT_PEER, packets[0].packet.sid, packets, ended_by)
+    return Stream(link, IMPORT_PEER, packets[0].packet.sid, packets, ended_by), bad
+
+
+def _import_file(
+    path: Path, store: RecordingStore, *, module: str | None, link: str, derive: Derive | None
+) -> Recording:
+    stream, bad = read_m17s(path, link=link)
     return store.write(
         stream,
         link=link,
