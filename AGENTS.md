@@ -18,7 +18,7 @@ view. It is a Python package with a CLI and, later, a local daemon.
 | `src/m17bench/cli/`         | Command line; one module per command group, each exposing `register(subparsers)` |
 | `web/`                      | Browser UI                                                                       |
 | `tests/`                    | Tests; `tests/protocol/` mirrors the package                                     |
-| `docs/`                     | `docs/features/` (behaviour) and `docs/reference/` (protocol facts and sources)  |
+| `docs/`                     | `docs/features/` (behaviour), `docs/reference/` (facts, formats, CLI), `docs/guide/` |
 
 Not every directory exists yet; each arrives with the step that needs it.
 

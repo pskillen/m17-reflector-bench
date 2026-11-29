@@ -13,6 +13,17 @@ uv sync
 uv run m17bench --version
 ```
 
+## Quick start
+
+```bash
+uv run m17bench capture --host <reflector> --module <module> --callsign <your call>
+uv run m17bench recordings ls
+uv run m17bench report <id>
+```
+
+Use your own reflector or a module you know is quiet. More in the [quick start](docs/guide/quick-start.md) and the
+[CLI reference](docs/reference/cli.md).
+
 ## Protocol sources
 
 The packet handling rests only on the public M17 documents; see

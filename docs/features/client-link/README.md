@@ -1,6 +1,6 @@
 # Client link
 
-**Status:** shipped as a library (`m17bench.links`); the `capture` command that uses it arrives in step 04.
+**Status:** shipped as a library (`m17bench.links`), used by [`m17bench capture`](../capture/README.md).
 
 A client link joins one module of one reflector and receives what passes through it. It is **listen-only by
 construction**: the link can send only `LSTN`, `CONN`, `PONG` and the 10-byte `DISC`, all through one private method

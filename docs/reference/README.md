@@ -6,3 +6,5 @@ Facts the code relies on, with their sources.
 | ---- | ------------- |
 | [protocol-sources.md](protocol-sources.md) | The M17 protocol facts used, each cited to the public documents or our own observation |
 | [report.md](report.md) | The per-stream report (schema 1), packet classes, verdict rule, codec frames and compare |
+| [recording-format.md](recording-format.md) | Recording folders on disk, every file, the card fields, `.m17s` import |
+| [cli.md](cli.md) | Commands, options, exit codes, `--json` and the config file |
