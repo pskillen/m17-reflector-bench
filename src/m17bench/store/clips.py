@@ -307,7 +307,7 @@ class ClipStore:
         try:
             card = json.loads((folder / CARD).read_text(encoding="utf-8"))
             data = (folder / PAYLOADS).read_bytes()
-        except (ValueError, OSError) as exc:  # a damaged or unreadable clip: JSONDecodeError, UnicodeDecodeError, OSError
+        except (ValueError, OSError) as exc:  # a bad card (JSON, UTF-8) or an unreadable file
             raise ClipError(f"clip {folder.name} cannot be read: {exc}") from None
         if len(data) % PAYLOAD_BYTES:
             raise ClipError(f"clip {folder.name}: {PAYLOADS} is damaged")
