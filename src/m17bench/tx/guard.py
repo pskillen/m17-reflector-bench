@@ -80,6 +80,7 @@ class Target:
     ``host`` is the configured reflector host and ``address`` the numeric address it resolved to (None when unknown,
     which counts as public). ``endpoint()`` gives ``(transport, peer)`` while the link is linked in talk mode, else
     None. ``activity()`` gives (a stream is open on the module, ``clock()`` when the module was last heard or None).
+    ``designation()`` gives the reflector's designation from its pings (``M17-TST``), None until one is heard.
     """
 
     link_id: str
@@ -88,6 +89,7 @@ class Target:
     address: str | None
     endpoint: Callable[[], tuple[Any, tuple] | None]
     activity: Callable[[], tuple[bool, float | None]]
+    designation: Callable[[], str | None] = lambda: None
 
 
 @dataclass

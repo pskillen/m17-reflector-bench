@@ -100,12 +100,14 @@ def _build_report(
     synthetic_timing: bool,
     extra: dict | None,
     derive: Derive | None,
+    sent_by: str | None = None,
 ) -> dict:
     """Write ``payload.c2`` (and whatever ``derive`` writes) into ``folder``, then write and return the report."""
     frames = codec_frames(stream)
     (folder / PAYLOAD).write_bytes(b"".join(f for f in frames if f is not None))
     report = analyse(stream, module=module, synthetic_timing=synthetic_timing)
     report["self"] = self_
+    report["sent_by"] = sent_by
     report = {"id": rec_id, **report}
     report["files"] = {"packets": PACKETS, "c2": PAYLOAD, "wav": {}}
     report["decoders"] = {}
@@ -140,8 +142,11 @@ class RecordingStore:
         imported_from: str | None = None,
         derive: Derive | None = None,
         extra: dict | None = None,
+        sent_by: str | None = None,
     ) -> Recording:
-        """Write one stream. ``extra`` keys are added to the report (the importer records its bad lines there)."""
+        """Write one stream. ``extra`` keys are added to the report (the importer records its bad lines there).
+
+        ``self_`` means the source is the operator callsign; ``sent_by`` is the send id when this bench sent it."""
         if not stream.packets:
             raise ValueError("a recording needs at least one packet")
         stream = replace(stream, link=link)
@@ -171,6 +176,7 @@ class RecordingStore:
                 synthetic_timing=synthetic_timing,
                 extra=extra,
                 derive=derive,
+                sent_by=sent_by,
             )
 
             card = {
@@ -184,6 +190,7 @@ class RecordingStore:
                 "frames": report["frames"]["ok"],
                 "whole": report["verdict"]["whole"],
                 "self": self_,
+                "sent_by": sent_by,
                 "label": None,
                 "notes": None,
                 "tags": [],
@@ -295,6 +302,7 @@ class RecordingStore:
             synthetic_timing=card.get("timing") == "synthetic",
             extra=extra,
             derive=derive,
+            sent_by=card.get("sent_by", old.get("sent_by")),
         )
         card.update(
             src=report["src"],

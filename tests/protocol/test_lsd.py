@@ -1,5 +1,7 @@
+import pytest
+
 from m17bench.protocol.address import encode_callsign
-from m17bench.protocol.lsd import VOICE_3200, Lsd, MetaTextCollector, StreamType, decode_meta
+from m17bench.protocol.lsd import VOICE_3200, Lsd, MetaTextCollector, StreamType, decode_meta, encode_meta_text
 
 
 def text_block(control: int, text: str) -> bytes:
@@ -84,3 +86,28 @@ def test_collector_ignores_no_text():
     c.feed(bytes(14))
     assert not c.complete
     assert c.text == ""
+
+
+@pytest.mark.parametrize(
+    "text", ["HI", "ECHO N0CALL", "x" * 13, "y" * 14, "A quick test from AB1CD on module T", "z" * 52]
+)
+def test_meta_text_round_trips(text: str) -> None:
+    blocks = encode_meta_text(text)
+    assert len(blocks) == -(-len(text.encode()) // 13)
+    bitmap = (1 << len(blocks)) - 1
+    collector = MetaTextCollector()
+    for i, block in enumerate(reversed(blocks)):
+        assert len(block) == 14
+        index = len(blocks) - 1 - i
+        assert block[0] == bitmap << 4 | 1 << index
+        collector.feed(block)
+    assert collector.complete and collector.text == text
+
+
+def test_meta_text_pads_with_spaces_and_counts_utf8_bytes() -> None:
+    [block] = encode_meta_text("HI")
+    assert block == bytes([0x11]) + b"HI" + b" " * 11
+    assert len(encode_meta_text("\u00e9" * 7)) == 2  # 14 bytes of UTF-8
+    assert encode_meta_text("") == []
+    with pytest.raises(ValueError, match="52"):
+        encode_meta_text("\u00e9" * 27)

@@ -10,6 +10,9 @@ VOICE_3200 = 0x0005  # stream, voice, no encryption, META text, CAN 0
 
 LSD_LEN = 28
 META_LEN = 14
+TEXT_BLOCK_LEN = 13
+TEXT_MAX_BLOCKS = 4
+TEXT_MAX_BYTES = TEXT_BLOCK_LEN * TEXT_MAX_BLOCKS  # 52
 
 _DATA_TYPES = ("reserved", "data", "voice", "voice+data")
 _ENCRYPTION = ("none", "scrambler", "aes", "other")
@@ -104,6 +107,21 @@ def decode_meta(stream_type: StreamType, meta: bytes) -> dict:
         result["control"] = control
         result["text"] = "" if control == 0 else meta[1:].decode("utf-8", errors="replace").rstrip(" ")
     return result
+
+
+def encode_meta_text(text: str) -> list[bytes]:
+    """META text blocks for ``text``: one 14-byte META field per block (control byte + 13 bytes of space-padded
+    UTF-8). The control byte's high nibble is the bitmap of blocks used, the low nibble this block's bit. An empty
+    text gives no blocks. Raises ``ValueError`` when the UTF-8 is over 52 bytes."""
+    raw = text.encode("utf-8")
+    if len(raw) > TEXT_MAX_BYTES:
+        raise ValueError(f"META text is at most {TEXT_MAX_BYTES} bytes of UTF-8, got {len(raw)}")
+    if not raw:
+        return []
+    count = -(-len(raw) // TEXT_BLOCK_LEN)
+    raw = raw.ljust(count * TEXT_BLOCK_LEN, b" ")
+    bitmap = (1 << count) - 1
+    return [bytes([bitmap << 4 | 1 << i]) + raw[i * TEXT_BLOCK_LEN : (i + 1) * TEXT_BLOCK_LEN] for i in range(count)]
 
 
 class MetaTextCollector:

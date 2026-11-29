@@ -42,9 +42,10 @@ def test_write_list_get_label_remove(tmp_path: Path) -> None:
 
     card = rec.card
     assert set(card) == {"id", "link", "module", "src", "dst", "started_utc", "duration_s", "frames", "whole", "self",
-                         "label", "notes", "tags", "imported_from", "timing"}  # fmt: skip
+                         "sent_by", "label", "notes", "tags", "imported_from", "timing"}  # fmt: skip
     assert card["src"] == "N0CALL" and card["dst"] == "BROADCAST" and card["frames"] == 78 and card["whole"] is True
     assert card["timing"] == "measured" and card["self"] is False and card["imported_from"] is None
+    assert card["sent_by"] is None and report["sent_by"] is None
 
     assert [c["id"] for c in store.list()] == [rec.id]
     assert store.get(rec.id).report == report

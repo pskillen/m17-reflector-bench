@@ -300,6 +300,7 @@ class LinkRuntime:
             address=link.status().peer_address if link is not None else None,
             endpoint=link._tx_endpoint if link is not None else (lambda: None),
             activity=lambda: (bool(assembler is not None and assembler.active()), self.last_heard),
+            designation=(lambda: link.status().designation) if link is not None else (lambda: None),
         )
 
     # -- callbacks ----------------------------------------------------------------------------------------------
