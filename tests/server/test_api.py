@@ -238,6 +238,29 @@ def test_link_routes_and_errors(fake_reflector, tmp_path: Path) -> None:
     run(body())
 
 
+def test_turning_the_lstn_fallback_off_relinks_and_is_saved(fake_reflector, tmp_path: Path) -> None:
+    async def body() -> None:
+        async with serving(fake_reflector(accept_lstn=False), tmp_path) as bench, bench.client() as c:
+            await wait_until(lambda: bench.fake.count(b"CONN") >= 1)
+            [link] = (await c.get("/api/links")).json()
+            assert link["lstn_fallback"] is True
+            r = await c.put("/api/links/m17-tst", json={"lstn_fallback": False})
+            assert r.status_code == 200 and r.json()["lstn_fallback"] is False
+            conns = bench.fake.count(b"CONN")
+
+            async def refused() -> bool:
+                return (await c.get("/api/links")).json()[0]["state"] == "refused"
+
+            for _ in range(100):
+                if await refused():
+                    break
+                await asyncio.sleep(0.05)
+            assert await refused() and bench.fake.count(b"CONN") == conns
+            assert json.loads(bench.config.read_text())["links"][0]["lstn_fallback"] is False
+
+    run(body())
+
+
 def test_a_second_serve_refuses_while_daemon_json_names_a_live_pid(tmp_path: Path) -> None:
     data = tmp_path / "data"
     data.mkdir()

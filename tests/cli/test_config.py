@@ -40,7 +40,7 @@ def test_links_and_http_get_defaults(tmp_path: Path) -> None:
     config = load_config(path)
     assert config.links == [
         {"id": "m17-tst", "kind": "client", "host": "127.0.0.1", "port": 17000, "module": "T", "capture": True,
-         "enabled": True}
+         "enabled": True, "lstn_fallback": True}
     ]  # fmt: skip
     assert config.http == {"bind": "127.0.0.1", "port": 8770, "tls": "auto"}
     save_config(config, path)
@@ -63,6 +63,7 @@ def test_links_and_http_get_defaults(tmp_path: Path) -> None:
         '{"capture": {"retention_days": "7"}}',
         '{"capture": {"retention_days": 1.5}}',
         '{"capture": {"max_gb": -1}}',
+        '{"links": [{"id": "a", "host": "h", "module": "A", "lstn_fallback": "no"}]}',
     ],
 )
 def test_bad_config_raises(tmp_path: Path, text: str) -> None:

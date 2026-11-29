@@ -79,6 +79,7 @@ class LinkOut(BaseModel):
     module: str
     capture: bool
     enabled: bool
+    lstn_fallback: bool
     running: bool
     state: str
     status: LinkStatusOut | None
@@ -96,6 +97,7 @@ class LinkIn(BaseModel):
     module: str
     capture: bool = True
     enabled: bool = True
+    lstn_fallback: bool = Field(True, description="send CONN when the reflector refuses LSTN")
 
 
 class LinkChange(BaseModel):
@@ -104,6 +106,7 @@ class LinkChange(BaseModel):
     module: str | None = None
     capture: bool | None = None
     enabled: bool | None = None
+    lstn_fallback: bool | None = None
 
 
 class CaptureIn(BaseModel):

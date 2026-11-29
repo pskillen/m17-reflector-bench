@@ -55,14 +55,15 @@ _LINK_ID_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,47}")
 
 
 def link_defaults() -> dict:
-    return {"kind": "client", "port": DEFAULT_REFLECTOR_PORT, "capture": True, "enabled": True}
+    return {"kind": "client", "port": DEFAULT_REFLECTOR_PORT, "capture": True, "enabled": True, "lstn_fallback": True}
 
 
 def normalise_link(raw: Any) -> dict:
     """A link entry with its defaults filled in and every field checked. Raises ``ConfigError`` in plain words.
 
     Fields: ``id`` (lower-case letters, digits, ``.``, ``_``, ``-``), ``kind`` (``client``), ``host``, ``port``,
-    ``module`` (one letter A-Z), ``capture`` and ``enabled``. Unknown fields are kept.
+    ``module`` (one letter A-Z), ``capture``, ``enabled`` and ``lstn_fallback`` (send ``CONN`` when the reflector
+    refuses ``LSTN``). Unknown fields are kept.
     """
     if not isinstance(raw, dict):
         raise ConfigError("a link must be a JSON object")
@@ -81,7 +82,7 @@ def normalise_link(raw: Any) -> dict:
     if not isinstance(module, str) or len(module.strip()) != 1 or not "A" <= module.strip().upper() <= "Z":
         raise ConfigError(f"link {link['id']}: module is one letter A-Z")
     link["module"] = module.strip().upper()
-    for key in ("capture", "enabled"):
+    for key in ("capture", "enabled", "lstn_fallback"):
         if not isinstance(link[key], bool):
             raise ConfigError(f"link {link['id']}: {key} must be true or false")
     return link

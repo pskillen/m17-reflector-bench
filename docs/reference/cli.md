@@ -30,7 +30,7 @@ stderr.
 
 | Command | What it does |
 | ------- | ------------ |
-| `capture --host H [--port 17000] --module T [--callsign CALL] [--suffix B] [--data DIR] [--only-sources CALL,...] [--json]` | Links listen-only to one module and records every stream until Ctrl-C or SIGTERM. One line per recording (`id  SRC → DST  frames  whole`); with `--json`, `{"event": "link", ...}` on every link state change and `{"event": "recording", "report": {...}}` per recording. On stop it writes what is still open, sends `DISC` and exits 0 |
+| `capture --host H [--port 17000] --module T [--callsign CALL] [--suffix B] [--no-lstn-fallback] [--data DIR] [--only-sources CALL,...] [--json]` | Links listen-only to one module and records every stream until Ctrl-C or SIGTERM. If the reflector refuses `LSTN` it links with `CONN` instead, unless `--no-lstn-fallback` is given: then it exits 2 with the refusal reason. One line per recording (`id  SRC → DST  frames  whole`); with `--json`, `{"event": "link", ...}` on every link state change and `{"event": "recording", "report": {...}}` per recording. On stop it writes what is still open, sends `DISC` and exits 0 |
 | `report <id\|folder> [--json]` | The report in words, or the report JSON. Exit 1 when the recording is not whole |
 | `recordings ls [--since UTC] [--src CALL] [--issues] [--json]` | Cards, newest first. `--since` takes an ISO prefix (`2026-11-29`, `2026-11-29T15:00`); `--issues` keeps those not whole |
 | `recordings show <id> [--json]` | The card and the report; JSON is `{"card": ..., "report": ...}` |
@@ -61,12 +61,13 @@ stderr.
 {"operator_callsign": "N0CALL", "link_suffix": "B", "data_dir": "~/m17-data",
  "capture": {"only_sources": [], "retention_days": null, "max_gb": null}, "codec": {"c2fx_cli": null, "libcodec2": "auto"},
  "links": [{"id": "m17-xxx-t", "kind": "client", "host": "<reflector>", "port": 17000, "module": "T",
-            "capture": true, "enabled": true}],
+            "capture": true, "enabled": true, "lstn_fallback": true}],
  "http": {"bind": "127.0.0.1", "port": 8770, "tls": "auto"}}
 ```
 
 `links` and `http` are read by `serve`. A link `id` is 1-48 lower-case letters, digits, `.`, `_` or `-`; `kind` is
-`client`; `module` is one letter. `http.bind` is the listen address (`serve --lan` overrides it; the same rules apply) and `http.tls` is `auto`, `on`
+`client`; `module` is one letter; `lstn_fallback` (default `true`) links with `CONN` when the reflector refuses
+`LSTN`, and `false` keeps the link listen-only ([client link](../features/client-link/README.md#listen-only-and-the-fallback)). `http.bind` is the listen address (`serve --lan` overrides it; the same rules apply) and `http.tls` is `auto`, `on`
 or `off`. The daemon writes the file back
 (atomically, mode 0600) when links change through the API.
 

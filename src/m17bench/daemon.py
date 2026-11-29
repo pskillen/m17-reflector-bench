@@ -34,7 +34,7 @@ QUEUE_SIZE = 256
 EVENT_TYPES = frozenset(
     {"link_status", "stream_open", "stream_progress", "stream_close", "recording_changed", "recording_deleted"}
 )
-LINK_CHANGEABLE = ("module", "capture", "enabled")
+LINK_CHANGEABLE = ("module", "capture", "enabled", "lstn_fallback")
 PRUNE_EVERY_S = 3600.0
 
 
@@ -168,7 +168,7 @@ class LinkRuntime:
         on_recording: Callable[[Recording], None] | None = None,
         on_status: Callable[[LinkStatus], None] | None = None,
     ) -> None:
-        self.cfg_entry = dict(link_cfg)
+        self.cfg_entry = {"lstn_fallback": True, **link_cfg}
         self.cfg = cfg
         self.store = store
         self.events = events
@@ -223,6 +223,7 @@ class LinkRuntime:
             port=self.cfg_entry["port"],
             module=self.module,
             callsign=callsign,
+            lstn_fallback=self.cfg_entry["lstn_fallback"],
             on_datagram=self._on_datagram,
             on_status=self._on_status,
             **kwargs,
@@ -513,7 +514,8 @@ class Daemon:
         return runtime.status()
 
     async def update_link(self, link_id: str, changes: dict) -> dict:
-        """Change ``module``, ``capture`` or ``enabled``. A new module relinks; ``enabled`` starts or stops it."""
+        """Change ``module``, ``capture``, ``enabled`` or ``lstn_fallback``. A new module or fallback relinks;
+        ``enabled`` starts or stops it."""
         entry = self._entry(link_id)
         unknown = set(changes) - set(LINK_CHANGEABLE)
         if unknown:
@@ -523,7 +525,7 @@ class Daemon:
         except ConfigError as exc:
             raise DaemonError(str(exc), 400) from None
         runtime = self.get(link_id)
-        relink = new["module"] != entry["module"] and runtime.running
+        relink = runtime.running and any(new[k] != entry[k] for k in ("module", "lstn_fallback"))
         entry.update(new)
         self._save()
         runtime.cfg_entry = dict(entry)

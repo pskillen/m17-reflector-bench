@@ -35,6 +35,11 @@ is on (the default), the link asks again with `CONN` (mode `conn-fallback`). A `
 reflector's eyes, so the reflector would accept streams from it; the bench still sends none, because the link has no
 way to. Turn the fallback off to insist on listen-only.
 
+The fallback is a per-link config key, `lstn_fallback` (default `true`), settable in the config file, through
+`PUT /api/links/{id}` (a change relinks a running link) and, for the foreground command, with
+`capture --no-lstn-fallback`. Off keeps the link listen-only while sending is disarmed: a reflector that refuses
+`LSTN` leaves the link `refused` and never sees a `CONN`.
+
 On refusal the user sees a plain reason:
 
 - "the reflector refused module T": the module does not exist, a gatekeeper refused the callsign, or both requests

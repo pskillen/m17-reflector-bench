@@ -38,8 +38,8 @@ unexpected failure is 500 `internal error` with the detail only in the daemon's 
 | ----- | ---- |
 | `GET /api/status` | `version`, `operator_callsign`, `started_utc`, `links` (as below), `decoders` (`name`, `found`, `version`, `path`, `why_not`), `recordings` (count) |
 | `GET /api/links` | Every configured link (below) |
-| `POST /api/links` | Add a link: `{"id"?, "kind": "client", "host", "port": 17000, "module", "capture": true, "enabled": true}`. `id` defaults to `<host>-<module>` in lower case; 201 with the link. An enabled link starts at once |
-| `PUT /api/links/{id}` | Change `module`, `capture` or `enabled` (any other field is 400). A new module relinks; `enabled: false` stops the link, `true` starts it |
+| `POST /api/links` | Add a link: `{"id"?, "kind": "client", "host", "port": 17000, "module", "capture": true, "enabled": true, "lstn_fallback": true}`. `id` defaults to `<host>-<module>` in lower case; 201 with the link. An enabled link starts at once |
+| `PUT /api/links/{id}` | Change `module`, `capture`, `enabled` or `lstn_fallback` (any other field is 400). A new module or fallback setting relinks a running link; `enabled: false` stops the link, `true` starts it |
 | `DELETE /api/links/{id}` | Stop and remove the link; 204 |
 | `POST /api/links/{id}/up` · `/down` | Start or stop the link now, without changing `enabled` in the config |
 | `PUT /api/links/{id}/capture` | `{"on": bool}`: write streams or only announce them; saved as the link's `capture` |
@@ -59,7 +59,7 @@ unexpected failure is 500 `internal error` with the detail only in the daemon's 
 
 Cards and the recording folder are described in [recording format](recording-format.md).
 
-A **link** is its config fields (`id`, `kind`, `host`, `port`, `module`, `capture`, `enabled`) plus `running`,
+A **link** is its config fields (`id`, `kind`, `host`, `port`, `module`, `capture`, `enabled`, `lstn_fallback`) plus `running`,
 `state` (`idle`, `linking`, `linked`, `relinking`, `refused`, `stopped`), `status` (the live link: `mode`
 `listen`/`conn-fallback`, `callsign`, `designation`, `relinks`, `last_packet_mono_ns`, `refused_reason`; `null` when
 not running), `error` (why it could not start) and `active_streams` (`stream`, `sid`, `src`, `dst`, `frames`,
