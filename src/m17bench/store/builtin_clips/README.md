@@ -20,4 +20,6 @@ lists them; `builtin:NAME` names one.
 - The spoken phrases in `test_transmission` and `ten_second_countdown` are synthesised speech from RadioFoundry,
   MIT-licensed, copyright 2026 The RadioFoundry Authors (as attributed in c2fx's `REUSE.toml` and `NOTICE`).
 - `tone.c2` and `sweep.c2` are made by this project's `scripts/make_builtin_clips.py` (MIT, like the rest of
-  m17bench). Rebuild them with `uv run python scripts/make_builtin_clips.py /path/to/c2fx/build`.
+  m17bench). They are bitstreams, not code, but c2fx's own `NOTICE` says its quantiser table values come from Codec 2
+  (LGPL-2.1) and that an MIT grant from the Codec 2 authors "has not yet been requested": the MIT statement above
+  covers this project's script, not that question. See c2fx's `NOTICE` before redistributing the clips. Rebuild them with `uv run python scripts/make_builtin_clips.py /path/to/c2fx/build`.

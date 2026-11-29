@@ -17,6 +17,11 @@ on you.
 - **Use a quiet module, or better, your own reflector.** A reflector on your LAN needs no extra step. A public one
   must be named in `tx.public_ok` (`m17bench arm --public-ok <host>`) before the bench sends to it: that is your
   statement that you may test there. Ask the reflector's operator first, and prefer a module set aside for tests.
+- **Replays carry other people's audio too.** `m17bench send rec:<id>` and clips made from a recording replay what
+  was captured, whoever spoke, under your `operator_callsign`, just as echo `sources` do. Only replay audio you may
+  transmit.
+- **The limits restart with the daemon.** Spacing, the duty limit and the hourly count are held in memory, so
+  restarting the daemon starts them again. Arming is never saved either.
 - **Disarm when you are done.** Arming lasts `tx.arm_minutes` (30 by default) and is never saved, so a restart is
   always disarmed. `m17bench disarm` ends it now; `m17bench stop` ends a stream mid-way.
 

@@ -37,6 +37,11 @@ count, the monotonic time of the last packet received and the reflector's resolv
 | `conn-fallback` | `CONN`       | Disarmed, the reflector refused `LSTN` and `lstn_fallback` is on         |
 | `talk`          | `CONN` only  | Sending is armed (`set_talk(True)`)                                     |
 
+With `lstn_fallback` on (the default), a reflector that refuses `LSTN` gets a `CONN` link even while sending is
+disarmed (`conn-fallback`); the guard has no endpoint in that mode, so nothing can be sent. "`CONN` only while armed"
+therefore holds only with `lstn_fallback` off. Arming moves every running link to `talk`, public ones included, before
+`tx.public_ok` is consulted; a send to an unacknowledged public host is still refused `public_unacknowledged`.
+
 `set_talk(talk)` changes the wanted mode. A linked link in the wrong mode sends `DISC` (retried as on stop), then runs
 the link sequence again; that is not counted as a relink. A `conn-fallback` link becoming talk is already a `CONN`
 client, so only its mode changes. A link left `refused` tries again when the mode changes. Only a link `linked` in

@@ -55,8 +55,8 @@ and leaves sending armed. A send still waiting for a quiet module is cancelled b
 
 While armed, every running link is in **talk mode**: it sends `DISC`, then relinks with `CONN` only (mode `talk`); a
 `conn-fallback` link only changes its mode. A link started while armed starts in talk mode. When the guard disarms
-(by `disarm`, by expiry, or because the daemon stops) the links relink as configured: `LSTN`, with the `CONN` fallback
-only if `lstn_fallback` is on. Only a link `linked` in mode `talk` gives the guard an endpoint, so a send to a link that
+(by `disarm` or by expiry) the links relink as configured: `LSTN`, with the `CONN` fallback only if `lstn_fallback`
+is on. When the daemon stops, the links send `DISC` and do not relink. Only a link `linked` in mode `talk` gives the guard an endpoint, so a send to a link that
 is still relinking waits (`waiting_for_module`) and is refused `link_not_ready` after 10 s.
 
 Each link's runtime gives the guard a `Target` (`LinkRuntime.target()`): the configured host, the address it resolved
