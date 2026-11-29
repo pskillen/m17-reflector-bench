@@ -155,3 +155,30 @@ def test_list_newest_first(tmp_path: Path) -> None:
     b = store.add([bytes([1]) * 16], name="b", kind="payload", source="b.bin")
     ids = [c["id"] for c in store.list()]
     assert set(ids) >= {a.id, b.id}
+
+
+@pytest.mark.parametrize("name", sorted(clips_mod.BUILTINS))
+def test_every_builtin_loads(tmp_path: Path, name: str) -> None:
+    clip = ClipStore(tmp_path).builtin(name)
+    frames = 2 * len(clip.payloads)
+    assert frames > 0 and frames % 2 == 0 and clip.card["duration_s"] < 30
+    assert clip.card["kind"] == "builtin" and clip.card["source"] == f"builtin:{name}"
+    assert ClipStore(tmp_path).resolve(f"builtin:{name}", RecordingStore(tmp_path)).id == clip.id
+
+
+def test_builtin_files_have_whole_frames() -> None:
+    from importlib import resources
+
+    folder = resources.files("m17bench.store").joinpath("builtin_clips")
+    for file in clips_mod.BUILTINS.values():
+        assert len(folder.joinpath(file).read_bytes()) % 16 == 0, file
+    assert len(SILENCE_FRAME) == 8
+
+
+def test_list_has_builtins_before_storing_them(tmp_path: Path) -> None:
+    store = ClipStore(tmp_path)
+    cards = store.list()
+    assert [c["name"] for c in cards] == list(clips_mod.BUILTINS)
+    assert not store.root.exists()  # listing writes nothing
+    tone = store.builtin("tone")
+    assert next(c for c in store.list() if c["name"] == "tone")["added_utc"] == tone.card["added_utc"]

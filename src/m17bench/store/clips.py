@@ -19,6 +19,7 @@ from importlib import resources
 from pathlib import Path
 
 from m17bench.codec.base import FRAME_BYTES, FRAME_SAMPLES, CodecError, Encoder
+from m17bench.codec.wavio import prepare_pcm, read_wav
 from m17bench.store.paths import PathError, inside
 from m17bench.store.recordings import RecordingStore, load_stream
 from m17bench.streams.analysis import codec_frames
@@ -33,7 +34,12 @@ CARD = "clip.json"
 PAYLOADS = "payloads.bin"
 KINDS = ("wav", "c2", "payload", "recording", "builtin")
 GAPS = ("skip", "silence")
-BUILTINS: dict[str, str] = {}  # name -> file in builtin_clips/
+BUILTINS = {  # name -> file in builtin_clips/ (see its README.md for sources and licences)
+    "test_transmission": "test_transmission.c2",
+    "ten_second_countdown": "ten_second_countdown.c2",
+    "tone": "tone.c2",
+    "sweep": "sweep.c2",
+}
 _HEX_RE = re.compile(r"[0-9a-f]{8,64}")
 
 
@@ -115,24 +121,28 @@ def payloads_from_stream(stream: Stream, *, gaps: str = "skip") -> list[bytes]:
 
 def encode_wav(path: Path, encoder: Encoder, *, normalise: bool = True) -> list[bytes]:
     """Payloads for a WAV file: read, resample to 8 kHz, normalise, encode and pair."""
-    from m17bench.codec.wavio import prepare_pcm, read_wav  # numpy and scipy load only when a WAV is encoded
-
     try:
         rate, samples = read_wav(path)
         pcm = prepare_pcm(samples, rate, normalise=normalise)
     except ValueError as exc:
         raise ClipError(f"{Path(path).name}: {exc}") from None
     try:
-        if encoder.name == "c2fx":
-            # The c2fx encoder runs one frame behind: its first frame is start-up silence, and one more frame of
-            # zeros drains the last real frame.
-            frames = encoder.encode_pcm(pcm + bytes(2 * FRAME_SAMPLES))[1:]
-        else:
-            frames = encoder.encode_pcm(pcm)
+        payloads = encode_payloads(pcm, encoder)
     except CodecError as exc:
         raise ClipError(f"{Path(path).name}: the {encoder.name} encoder failed: {exc}") from None
-    if not frames:
+    if not payloads:
         raise ClipError(f"{Path(path).name}: no audio to encode")
+    return payloads
+
+
+def encode_payloads(pcm: bytes, encoder: Encoder) -> list[bytes]:
+    """Payloads for s16le 8 kHz ``pcm`` (whole 40 ms blocks give an even frame count). Raises ``CodecError``."""
+    if encoder.name == "c2fx":
+        # The c2fx encoder runs one frame behind: its first frame is start-up silence, and one more frame of zeros
+        # drains the last real frame.
+        frames = encoder.encode_pcm(pcm + bytes(2 * FRAME_SAMPLES))[1:]
+    else:
+        frames = encoder.encode_pcm(pcm)
     return _pair(frames)
 
 
