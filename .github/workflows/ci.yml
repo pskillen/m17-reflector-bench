@@ -22,4 +22,13 @@ jobs:
       - run: uv sync --extra dev --python ${{ matrix.python }}
       - run: .venv/bin/ruff check .
       - run: .venv/bin/ruff format --check .
+      - name: Build the c2fx CLIs for the codec tests
+        run: |
+          git clone --depth 1 --branch 0.2.1 https://github.com/pskillen/c2fx "$RUNNER_TEMP/c2fx"
+          make -C "$RUNNER_TEMP/c2fx" build/c2fx_enc build/c2fx_dec
+      - name: Install libcodec2 (optional backend)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libcodec2-1.2
       - run: .venv/bin/pytest -q -m "not e2e"
+        env:
+          M17BENCH_C2FX_CLI: ${{ runner.temp }}/c2fx/build
