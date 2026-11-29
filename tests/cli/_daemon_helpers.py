@@ -17,6 +17,7 @@ from server._server_helpers import datagrams, write_config
 from m17bench.cli import build_parser
 from m17bench.cli.serve import run_serve
 from m17bench.server.runtime import read_daemon_json
+from m17bench.tx import TxLimits
 
 
 def until(predicate: Callable[[], object], timeout: float = 5.0) -> None:
@@ -29,15 +30,25 @@ def until(predicate: Callable[[], object], timeout: float = 5.0) -> None:
 
 class RunningDaemon:
     def __init__(
-        self, tmp_path: Path, *, serve_args: tuple[str, ...] = (), top: dict | None = None, linked: bool = True, **link
+        self,
+        tmp_path: Path,
+        *,
+        serve_args: tuple[str, ...] = (),
+        top: dict | None = None,
+        linked: bool = True,
+        fake: dict | None = None,
+        tx_limits: TxLimits | None = None,
+        **link,
     ) -> None:
-        """``top`` overrides top-level config keys (a value of None removes the key); ``linked`` waits for the link."""
+        """``top`` overrides top-level config keys (a value of None removes the key); ``linked`` waits for the link;
+        ``fake`` is passed to the fake reflector, ``tx_limits`` to the daemon's guard."""
         self.serve_args = serve_args
         self.top = top or {}
         self.linked = linked
         self.data = tmp_path / "data"
         self.config = tmp_path / "config.json"
-        self.fake = FakeReflector()
+        self.fake = FakeReflector(**(fake or {}))
+        self.tx_limits = tx_limits
         self.link = link
         self.loop: asyncio.AbstractEventLoop | None = None
         self._stop: asyncio.Event | None = None
@@ -57,7 +68,7 @@ class RunningDaemon:
         )
         self.loop, self._stop = asyncio.get_running_loop(), asyncio.Event()
         try:
-            self.result = await run_serve(args, stop=self._stop, out=io.StringIO())
+            self.result = await run_serve(args, stop=self._stop, out=io.StringIO(), tx_limits=self.tx_limits)
         except Exception as exc:  # noqa: BLE001 - surfaced by start()
             self.result = exc
         finally:

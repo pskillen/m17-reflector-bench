@@ -170,6 +170,30 @@ def stream_matches(event: dict, *, src: str | None = None, link: str | None = No
     return link is None or event.get("link") == link
 
 
+def wait_for_event(
+    api: ApiClient,
+    *,
+    types: set[str],
+    match: Callable[[dict], bool],
+    timeout: float = 60.0,
+    on_subscribed: Callable[[], None] | None = None,
+) -> dict | None:
+    """The first event of ``types`` for which ``match`` is true within ``timeout`` seconds, else ``None``.
+
+    The subscription is open before ``on_subscribed`` is called, so an event caused after that is not missed.
+    """
+    deadline = time.monotonic() + timeout
+    try:
+        for event in api.events(types, read_timeout=max(timeout, 0.01), on_subscribed=on_subscribed):
+            if match(event):
+                return event
+            if time.monotonic() >= deadline:
+                return None
+    except TimeoutError:
+        return None
+    return None
+
+
 def wait_for_stream(
     api: ApiClient,
     *,
@@ -178,20 +202,14 @@ def wait_for_stream(
     timeout: float = 60.0,
     on_subscribed: Callable[[], None] | None = None,
 ) -> dict | None:
-    """The first matching ``stream_close`` event (see ``stream_matches``) within ``timeout`` seconds, else ``None``.
-
-    The subscription is open before ``on_subscribed`` is called, so a stream sent after that is not missed.
-    """
-    deadline = time.monotonic() + timeout
-    try:
-        for event in api.events({"stream_close"}, read_timeout=max(timeout, 0.01), on_subscribed=on_subscribed):
-            if stream_matches(event, src=src, link=link):
-                return event
-            if time.monotonic() >= deadline:
-                return None
-    except TimeoutError:
-        return None
-    return None
+    """The first matching ``stream_close`` event (see ``stream_matches``) within ``timeout`` seconds, else ``None``."""
+    return wait_for_event(
+        api,
+        types={"stream_close"},
+        match=lambda event: stream_matches(event, src=src, link=link),
+        timeout=timeout,
+        on_subscribed=on_subscribed,
+    )
 
 
 def cmd_wait(args: argparse.Namespace) -> int:

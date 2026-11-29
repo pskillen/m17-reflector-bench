@@ -154,6 +154,10 @@ class TxStateOut(BaseModel):
     current: TxCurrent | None
     limits: dict[str, Any]
     public_ok: list[str]
+    recent: list[dict[str, Any]] = Field(
+        [],
+        description="the last ten sends, newest first: the send_started body plus outcome, refusal, error, recordings",
+    )
 
 
 class ArmIn(BaseModel):
@@ -161,6 +165,35 @@ class ArmIn(BaseModel):
 
     minutes: float | None = Field(None, description="1 to 240; default tx.arm_minutes")
     public_ok: list[str] | None = Field(None, description="reflector hosts to add to tx.public_ok (saved)")
+
+
+class SendIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    clip: str = Field(description="builtin:NAME, rec:ID, or a clip id (or 8+ digit prefix)")
+    link: str | None = Field(None, description="the link to send on; default: the only link")
+    dst: str | None = Field(None, description="DST callsign; default: the link's reflector module, e.g. 'M17-TST T'")
+    repeat: int = Field(1, ge=1, le=10, description="how many times to send the clip")
+    gap_s: float | None = Field(None, description="seconds between passes; default and minimum: the guard's spacing")
+    meta_text: str | None = Field(None, description="META text, at most 52 bytes of UTF-8")
+    callsign: str | None = Field(None, description="SRC for this send instead of the operator callsign")
+
+
+class SendOut(BaseModel):
+    """The ``send_started`` event body."""
+
+    model_config = ConfigDict(extra="allow")
+
+    send: str
+    origin: str
+    link: str
+    module: str
+    src: str
+    dst: str | None
+    frames: int
+    duration_s: float
+    passes: int
+    clip: str | None = None
 
 
 class StatusOut(BaseModel):
@@ -394,6 +427,18 @@ def create_app(
     @app.post("/api/tx/stop", response_model=TxStateOut, responses=TX_ERRORS)
     async def tx_stop() -> dict:
         return await daemon.stop_tx()
+
+    @app.post("/api/sends", response_model=SendOut, status_code=202, responses=TX_ERRORS)
+    async def start_send(body: SendIn) -> dict:
+        return await daemon.start_send(
+            clip=body.clip,
+            link=body.link,
+            dst=body.dst,
+            repeat=body.repeat,
+            gap_s=body.gap_s,
+            meta_text=body.meta_text,
+            callsign=body.callsign,
+        )
 
     # -- recordings -----------------------------------------------------------------------------------------------
 
