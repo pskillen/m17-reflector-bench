@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -83,6 +84,29 @@ def test_capture_writes_one_whole_recording_and_sends_only_control(fake_reflecto
     assert [e["report"]["id"] for e in events if e["event"] == "recording"] == [card["id"]]
     assert {data[:4] for data, _ in fake.received} <= {b"LSTN", b"PONG", b"DISC"}
     assert fake.count(b"LSTN") >= 1 and fake.count(b"DISC") >= 1
+    if os.environ.get("M17BENCH_C2FX_CLI"):
+        assert report["files"]["wav"]["c2fx"] == "audio.c2fx.wav"
+        assert report["decoders"]["c2fx"]["file"] == "audio.c2fx.wav"
+        assert (RecordingStore(data).path_of(card["id"]) / "audio.c2fx.wav").is_file()
+
+
+def test_capture_without_a_decoder_still_records(
+    fake_reflector, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("M17BENCH_C2FX_CLI", raising=False)
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "none.json").write_text(json.dumps({"codec": {"c2fx_cli": None, "libcodec2": "off"}}), encoding="utf-8")
+
+    async def send(f):
+        await f.send_to_clients("T", datagrams(0xAC2B))
+
+    code, _ = capture(fake_reflector(), data, send=send)
+    assert code == 0
+    [card] = RecordingStore(data).list()
+    report = RecordingStore(data).get(card["id"]).report
+    assert report["files"]["wav"] == {} and report["decoders"] == {}
+    assert capsys.readouterr().err.count("no decoder found") == 1
 
 
 def test_only_sources_skips_a_stranger(fake_reflector, tmp_path: Path) -> None:

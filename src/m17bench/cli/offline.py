@@ -7,7 +7,17 @@ import json
 import sys
 from pathlib import Path
 
-from m17bench.cli._common import EXIT_NEGATIVE, EXIT_OK, CliError, add_data_arg, data_dir_of, emit_json, error
+from m17bench.cli._common import (
+    EXIT_NEGATIVE,
+    EXIT_OK,
+    CliError,
+    add_data_arg,
+    config_of,
+    data_dir_of,
+    emit_json,
+    error,
+)
+from m17bench.codec import available, make_derive
 from m17bench.store.importers import M17sImportError, import_m17s
 from m17bench.store.recordings import REPORT, RecordingStore
 
@@ -190,8 +200,11 @@ def cmd_import(args: argparse.Namespace) -> int:
     module = args.module.upper() if args.module else None
     if module is not None and (len(module) != 1 or not "A" <= module <= "Z"):
         raise CliError(f"a module is one letter A-Z, got {args.module!r}")
+    config = config_of(args)
+    decoders = available(config)
+    derive = make_derive(decoders) if decoders else None
     try:
-        recordings = import_m17s(source, _store(args), module=module)
+        recordings = import_m17s(source, RecordingStore(data_dir_of(args, config)), module=module, derive=derive)
     except (M17sImportError, OSError) as exc:
         raise CliError(str(exc)) from None
     for rec in recordings:

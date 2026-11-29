@@ -11,6 +11,7 @@ import time
 from typing import TextIO
 
 from m17bench.cli._common import EXIT_ERROR, EXIT_OK, CliError, add_data_arg, config_of, data_dir_of, emit_json, error
+from m17bench.codec import available, make_derive
 from m17bench.links.base import LinkState, LinkStatus
 from m17bench.links.client import CallsignError, ClientLink, link_callsign
 from m17bench.protocol.packets import StreamPacket, classify
@@ -66,6 +67,10 @@ async def run_capture(args: argparse.Namespace, *, stop: asyncio.Event | None = 
     own = operator.strip().upper()
 
     store = RecordingStore(data_dir_of(args, config))
+    decoders = available(config)
+    if not decoders:
+        print("m17bench: no decoder found; recordings will have no WAV (see `m17bench decoders`)", file=sys.stderr)
+    derive = make_derive(decoders) if decoders else None
     link_id = args.host
     assembler = Assembler(link_id)
 
@@ -74,7 +79,7 @@ async def run_capture(args: argparse.Namespace, *, stop: asyncio.Event | None = 
             src = stream.packets[0].packet.lsd.src_call
             if only and src not in only:
                 continue
-            rec = store.write(stream, link=link_id, module=module, self_=src == own)
+            rec = store.write(stream, link=link_id, module=module, self_=src == own, derive=derive)
             if args.json:
                 emit_json({"event": "recording", "report": rec.report}, out)
             else:
