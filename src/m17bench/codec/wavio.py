@@ -5,12 +5,12 @@ from __future__ import annotations
 import wave
 from math import gcd
 from pathlib import Path
-
-import numpy as np
-from scipy.io import wavfile
-from scipy.signal import resample_poly
+from typing import TYPE_CHECKING
 
 from m17bench.codec.base import FRAME_SAMPLES, SAMPLE_RATE
+
+if TYPE_CHECKING:  # numpy and scipy load only when a WAV is read (scipy.signal costs seconds at start-up)
+    import numpy as np
 
 PEAK_DBFS = -3.0
 BLOCK_SAMPLES = 2 * FRAME_SAMPLES  # one stream payload: 40 ms at 8 kHz
@@ -33,6 +33,9 @@ def read_wav(path: Path) -> tuple[int, np.ndarray]:
 
     Raises ``ValueError`` (in plain words) for a file that is not a WAV scipy can read.
     """
+    import numpy as np
+    from scipy.io import wavfile
+
     try:
         rate, data = wavfile.read(str(path))
     except (ValueError, EOFError, OSError) as exc:  # scipy raises these for truncated or unknown formats
@@ -54,6 +57,9 @@ def read_wav(path: Path) -> tuple[int, np.ndarray]:
 
 def prepare_pcm(samples: np.ndarray, rate: int, *, normalise: bool = True) -> bytes:
     """s16le 8 kHz mono PCM, zero-padded to whole 40 ms blocks; peak at ``PEAK_DBFS`` when ``normalise``."""
+    import numpy as np
+    from scipy.signal import resample_poly
+
     if rate <= 0:
         raise ValueError(f"sample rate {rate} is not valid")
     x = np.asarray(samples, dtype=np.float64)
