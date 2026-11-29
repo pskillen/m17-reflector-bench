@@ -55,7 +55,8 @@ unexpected failure is 500 `internal error` with the detail only in the daemon's 
 | `POST /api/recordings/prune` | `{"dry_run"?: false}`: apply the config's [retention](../features/capture/README.md#retention) now → `{"removed": [id, ...], "dry_run"}`; each removal is announced as `recording_deleted` |
 | `POST /api/tx/arm` | `{"minutes"?, "public_ok"?: [host, ...]}`: arm sending for `minutes` (1-240, default `tx.arm_minutes`; out of range is 400); `public_ok` hosts are added to `tx.public_ok` and saved. Answers the tx state; links relink in talk mode. No usable operator callsign: 409 `no_callsign` / `bad_callsign` |
 | `POST /api/tx/disarm` | Disarm now; links go back to listening. Answers the tx state |
-| `POST /api/tx/stop` | End the stream being sent within one frame (sending stays armed). Answers the tx state |
+| `POST /api/tx/stop` | End the stream being sent within one frame, and any passes of its send still to come (sending stays armed). Answers the tx state |
+| `POST /api/sends` | `{"clip", "link"?, "dst"?, "repeat"?: 1, "gap_s"?, "meta_text"?, "callsign"?}`: start a [send](../features/transmit/README.md#sending). `clip` is `builtin:NAME`, `rec:ID` or a clip id (8+ digits); `link` defaults to the only link (else 400); `repeat` is 1-10; `gap_s` defaults to and may not be below the 5 s spacing (409 `too_soon`). 202 with the `send_started` body. An unknown clip or a bad `dst`, `meta_text` (over 52 bytes) or `repeat` is 400, an unknown link 404; a refusal by the guard now (`disarmed`, `too_long`, `busy_sending`, ...) is 409 and nothing is sent. Later refusals (`module_busy`, `link_not_ready`) come in `send_finished` |
 | `GET /api/events` | Server-Sent Events, below |
 | `POST /api/token/rotate` | Write a new token; 204. Every cookie and Bearer token from the old one gets 401 from then on |
 | `GET /api/pair` | `{"url"}`: the pairing link for the listen address (`https://` when serving HTTPS) |
@@ -75,7 +76,8 @@ The **tx state** is `state` (`disarmed`, `armed`, `waiting_for_module`, `transmi
 `armed_until_utc`, `remaining_s`, `callsign` (the operator callsign when valid, else `null`), `current` (the stream
 being sent: `id`, `link_id`, `module`, `callsign`, `sid`, `max_frames`, `sent`, `stopping`; else `null`), `limits`
 (`arm_minutes`, `max_stream_s`, `spacing_s`, `duty_fraction`, `duty_window_s`, `max_per_hour`, `busy_quiet_s`,
-`busy_wait_s`) and `public_ok`. See [transmit](../features/transmit/README.md).
+`busy_wait_s`), `public_ok` and `recent` (the last ten sends, newest first: the `send_started` fields plus `outcome`,
+`refusal`, `error`, `recordings`, `started_utc`, `finished_utc`). See [transmit](../features/transmit/README.md).
 
 ## Events
 
@@ -90,6 +92,8 @@ oldest.
 | `stream_open` | `link`, `stream` (a key unique while open), `sid`, `src`, `dst`, `module`, `capture` |
 | `stream_progress` | `link`, `stream`, `frames`, `missing`; at most 4 a second per stream |
 | `stream_close` | `link`, `stream`, `sid`, `recorded`, `id` (only when recorded), `src`, `dst`, `frames`, `whole`, `ended_by` |
-| `recording_changed` | `id`, `card`: a new recording, or a label change |
+| `recording_changed` | `id`, `card`: a new recording, or a label change. A self recording of what the bench sent comes only as this, never as `stream_close` |
 | `recording_deleted` | `id` |
-| `tx_state` | The tx state above, exactly the keys of `Guard.state()`; sent on every change (arm, disarm, expiry, a send starting, stopping or ending) |
+| `tx_state` | The tx state above: the keys of `Guard.state()` plus `recent`; sent on every change (arm, disarm, expiry, a send starting, stopping or ending) |
+| `send_started` | `send`, `origin`, `link`, `module`, `src`, `dst`, `frames`, `duration_s`, `passes`, `clip` ([sending](../features/transmit/README.md#events)) |
+| `send_finished` | `send`, `origin`, `outcome` (`done`, `stopped`, `refused`, `failed`), `refusal`, `error`, `recordings` |

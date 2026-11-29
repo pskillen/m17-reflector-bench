@@ -43,6 +43,7 @@ the agent-facing contract: change them only with a schema bump.
 | `timing.interarrival_ms` | Mean, median, 95th percentile (linear interpolation) and max gap between consecutive packets, 1 decimal |
 | `timing.late_frames` | Frames whose first copy arrived more than 60 ms after its slot; slot 0 is the first packet's arrival, 40 ms per slot |
 | `self` | True when `src` equals the `own_call` passed in (our own transmission) |
+| `sent_by` | Added by the recording store: the send id when the bench itself sent the stream, else `null` ([recording format](recording-format.md)) |
 | `verdict.whole` | See the verdict rule |
 | `verdict.reasons` | One plain sentence per failure, e.g. `3 frames missing: 12, 13, 40` |
 

@@ -16,7 +16,7 @@ foreground `m17bench capture` runs the same runtime for one link without the dae
 Links send only `LSTN`, `CONN`, `PONG` and `DISC`. The daemon also holds the [transmit guard](../transmit/README.md)
 (`Daemon.guard`): while it is armed every running link is in talk mode (`CONN`), and disarmed they listen again. The
 guard is the only way a stream leaves the bench, and arming is never stored, so every start of the daemon is
-disarmed.
+disarmed. `Daemon.start_send` runs [sends](../transmit/README.md#sending) through the guard, one at a time.
 
 ## Capture on and off
 
@@ -37,7 +37,8 @@ to `capture.only_sources`. With it off, streams are still assembled and announce
 | Arming | nowhere: memory only. `tx.public_ok` hosts added by `arm --public-ok` are saved to the config |
 
 `serve` refuses to start while `daemon.json` names a live process; delete the file if that process is not m17bench.
-SIGINT and SIGTERM stop the daemon cleanly: event streams end, each link sends `DISC`, streams still open are written,
+SIGINT and SIGTERM stop the daemon cleanly: a stream being sent ends with its end-bit packet (within 2 s, else it is
+cut), event streams end, each link sends `DISC`, streams still open are written,
 and `daemon.json` is removed.
 
 ## Access

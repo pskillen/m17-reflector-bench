@@ -47,6 +47,7 @@ it (`m17bench.store.load_stream(folder)` gives the `Stream` back).
 | `id` | The recording id |
 | `files` | `{"packets": "packets.ndjson", "c2": "payload.c2", "wav": {"c2fx": "audio.c2fx.wav", ...}}`; `wav` maps each decoder name to its file, `{}` when no decoder was found |
 | `decoders` | One entry per decoder tried: `{"c2fx": {"version": "0.2.1", "file": "audio.c2fx.wav", "error": null}}`; a decoder that failed has `file` `null` and its `error` |
+| `sent_by` | The send id when this bench sent the stream (a [self recording](../features/transmit/README.md#self-recordings)), else `null` |
 | `import` | Imports only: `{"file": <source name>, "bad_lines": n}` |
 
 **`recording.json`** (the card):
@@ -59,6 +60,7 @@ it (`m17bench.store.load_stream(folder)` gives the `Stream` back).
 | `frames` | Distinct good frames (`frames.ok` in the report) |
 | `whole` | The report's verdict |
 | `self` | True when the source is the operator's own callsign |
+| `sent_by` | The send id when this bench sent the stream, else `null` |
 | `label`, `notes`, `tags` | Set by `m17bench recordings label`; `null`, `null`, `[]` at first |
 | `imported_from` | The source file name for imports, else `null` |
 | `timing` | `measured` (real arrival times) or `synthetic` (imports: 40 ms spacing, report `timing` is `null`) |

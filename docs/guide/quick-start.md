@@ -51,6 +51,21 @@ uv run m17bench watch                                        # one JSON event pe
 `m17bench wait --stream --from <your call>` waits for your next transmission and prints its report. Add `--json` to any of these for machine-readable output; see the
 [CLI reference](../reference/cli.md).
 
+## Send a test stream
+
+Read [on the air](on-air.md) first: this transmits on the module, to everyone listening. With your callsign set and
+the daemon running with one link:
+
+```bash
+uv run m17bench arm --minutes 10                  # links relink in talk mode (CONN)
+uv run m17bench send builtin:tone --wait          # sends about 3 s of tone and prints what was sent
+uv run m17bench recordings ls                     # your own recording is there, marked as sent by the bench
+uv run m17bench disarm
+```
+
+A refusal exits 3 and names its reason (`disarmed`, `module_busy`, `too_soon`, ...); a reflector off your LAN needs
+`m17bench arm --public-ok <host>` first. See [transmit](../features/transmit/README.md).
+
 ## Use it from your phone
 
 Give the daemon this computer's address on your home network (find it with `ip -brief addr`); it refuses every

@@ -1,7 +1,8 @@
 # Transmit
 
-**Status:** arming shipped: the daemon holds the guard, `m17bench arm` / `disarm` / `stop` and `POST /api/tx/arm`,
-`/disarm`, `/stop` drive it, and links switch to talk mode while armed. Nothing builds a stream to send yet.
+**Status:** shipped: the daemon holds the guard and a sender; `m17bench arm` / `disarm` / `stop` / `send` and
+`POST /api/tx/arm`, `/disarm`, `/stop` and `POST /api/sends` drive them; links switch to talk mode while armed; every
+stream sent is kept as a self recording. Before sending on air, read [on the air](../../guide/on-air.md).
 
 Every stream the bench sends goes through one object, the transmit guard (`src/m17bench/tx/guard.py`). It holds the
 interlocks below and the package's only stream write (repo hard rule 3, held by `tests/test_one_transmit_path.py`). A
@@ -68,3 +69,57 @@ Every change of the guard's state is published on the event stream as `tx_state`
 `m17bench: refused (<code>): <words>` on stderr.
 
 Config: the `tx` block in [the CLI reference](../../reference/cli.md#config).
+
+## Sending
+
+`m17bench send CLIP` (or `POST /api/sends`) sends a [clip](../clips/README.md) (`builtin:NAME`, `rec:ID`, a clip id,
+or a `.wav`, `.c2` or `.bin` file, which the CLI adds to the clip store first) on a link: `--to LINK`, or the only
+link the daemon has. The daemon resolves the clip and the link, runs every interlock but the busy module and the link
+at once (a refusal answers 409 and nothing is sent), then sends in the background and answers 202 with the send's id.
+
+The sender (`m17bench.tx.sender.Sender`) builds the stream and hands each packet to the guard; it never touches a
+socket:
+
+| Field | Value |
+| ----- | ----- |
+| Stream id | Random, 1 to `0xFFFF`, new for each pass |
+| SRC | The callsign the guard checked: `operator_callsign`, or `--callsign` for this send |
+| DST | `--dst`, else the reflector module: its designation (from the reflector's pings) left-justified in 8 characters, then the module letter, e.g. `M17-TST T`. No designation heard yet and no `--dst`: refused `link_not_ready` |
+| TYPE | `0x0005`: stream, voice (Codec 2 3200), no encryption, META text |
+| META | Zero; or `--meta TEXT` (at most 52 bytes of UTF-8) as text blocks, cycling one block per six frames, so META changes only where FN % 6 == 0; or (from code) 14 bytes as given |
+| FN | From 0; the end bit on the last frame |
+
+Packet k leaves at `t0 + k x 40 ms`, on absolute deadlines of the monotonic clock, so a late wake-up does not push the
+rest of the stream later. `stop` (or `disarm`) marks the permit as stopping: the next packet is the last, with the end
+bit, and the send ends `stopped`. A stream still being sent keeps its link in talk mode until its permit is released,
+so even after a disarm the end-bit packet goes out on the `CONN` link it started on; then the link relinks to listen.
+If the link drops mid-stream the send ends `refused` with `link_not_ready`.
+
+`--repeat N` (1-10) sends the clip N times, `--gap S` apart (default and minimum: the 5 s spacing; a shorter gap is
+refused `too_soon` at once). Each pass asks the guard again, so a later pass can be refused (say `duty_limit`), which
+ends the send. `stop` or `disarm` between passes ends it too.
+
+### Events
+
+| Event | Fields |
+| ----- | ------ |
+| `send_started` | `send` (the id), `origin` (`api`; `echo` later), `link`, `module`, `src`, `dst` (`null` until the designation is known), `frames`, `duration_s` (one pass), `passes`, `clip` (the clip id, or `null` for payloads given by code) |
+| `send_finished` | `send`, `origin`, `outcome` (`done`, `stopped`, `refused`, `failed`), `refusal` (the code when refused), `error` (words), `recordings` (the self recordings' ids, one per pass that sent anything) |
+
+The last ten sends, newest first, are `recent` in the tx state (`GET /api/status` `tx`, and every `tx_state` event):
+the `send_started` fields plus `outcome`, `refusal`, `error`, `recordings`, `started_utc` and `finished_utc`.
+
+`m17bench send --wait` subscribes to events, then posts the send, waits for its `send_finished` and prints each
+recording's report (`--json`: one report per line). Exit 0 done, 1 stopped, 2 failed or timed out (`--timeout`,
+default 120 s), 3 refused with the code on stderr. Without `--wait` it prints the send line, or the `send_started` body
+with `--json`, and exits 0.
+
+### Self recordings
+
+What the bench sent is written as a recording of its own (arrival times are the send times, the peer is the
+reflector), with `self: true` and `sent_by: <send id>` in the card and report. `self` still means "the source is the
+operator callsign"; `sent_by` means "this bench sent it". A self recording is announced as `recording_changed`, never
+as `stream_close`, so `m17bench wait --stream --from <your call>` waits for your radio, not for the bench.
+
+`Sender.is_ours(stream)` tells whether a received stream is one the bench sent in the last 10 minutes: by its stream
+id, or by the hash of its first six payloads (a copy a reflector forwarded under another stream id).
