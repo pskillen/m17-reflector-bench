@@ -1,7 +1,7 @@
 """Addresses, the pairing URL and ``<data>/daemon.json``, the record of the running daemon.
 
-``authority_host``, ``pairing_url`` and ``bind_address`` (``_bind_address`` in its ``cli.py``) are lifted from the owner's mm9pdy-sdr-workbench
-(``workbench/server/runtime.py``, commit b0ceac0).
+``authority_host`` and ``pairing_url`` are lifted from the owner's mm9pdy-sdr-workbench (``workbench/server/runtime.py``,
+commit b0ceac0), and ``bind_address`` from ``_bind_address`` in its ``workbench/cli.py``.
 """
 
 from __future__ import annotations
