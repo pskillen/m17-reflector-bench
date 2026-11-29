@@ -21,6 +21,10 @@ uv run m17bench recordings ls
 uv run m17bench report <id>
 ```
 
+Decoding needs c2fx's CLI (`make build/c2fx_enc build/c2fx_dec` in a [c2fx](https://github.com/pskillen/c2fx)
+checkout, then set `codec.c2fx_cli`) or a system libcodec2; `uv run m17bench decoders` shows what was found. See
+[codecs](docs/features/codecs/README.md).
+
 Use your own reflector or a module you know is quiet. More in the [quick start](docs/guide/quick-start.md) and the
 [CLI reference](docs/reference/cli.md).
 

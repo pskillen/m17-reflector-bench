@@ -9,7 +9,7 @@ file gives the defaults. Every command that touches recordings takes `--data DIR
 | Code | Meaning |
 | ---- | ------- |
 | 0 | Done |
-| 1 | A negative answer: `report` of a recording that is not whole |
+| 1 | A negative answer: `report` of a recording that is not whole, `compare` of streams that differ |
 | 2 | An error: bad arguments, no callsign, an unknown recording, a refused link |
 
 ## `--json`
@@ -27,7 +27,11 @@ stderr.
 | `recordings show <id> [--json]` | The card and the report; JSON is `{"card": ..., "report": ...}` |
 | `recordings label <id> [--label L] [--notes N] [--tag T ...]` | Sets the label, notes or tags (`--tag` repeated replaces the tags) |
 | `recordings rm <id> --yes` | Deletes the recording; without `--yes` it refuses (exit 2) |
-| `import <file\|dir> [--module T] [--json]` | Imports `.m17s` files; prints one line (or one `recording` event) per recording |
+| `import <file\|dir> [--module T] [--json]` | Imports `.m17s` files; prints one line (or one `recording` event) per recording. Each gets the WAVs `capture` would give it |
+| `decoders [--json]` | Lists the [codec](../features/codecs/README.md) backends, `c2fx` then `libcodec2`; with `--json` one `{"name", "found", "version", "path", "why_not"}` per line |
+| `decode <id\|folder\|file.m17s\|file.c2\|file.bin> [--decoder NAME] [-o out.wav]` | Decodes to a WAV with the named backend, else the first found; default output `<name>.<decoder>.wav` in the current folder. Exit 2 when no decoder is found |
+| `compare A B [--align fn\|auto] [--include-trailers] [--json]` | Compares two streams' payloads frame by frame. A side is a recording id or folder, an `.m17s`, a `.c2` (8-byte frames, paired into stream payloads) or a `.bin` (16 bytes per stream frame). `--include-trailers` appends a recording's trailer frames after its last slot. JSON is the [compare](report.md#compare) result. Exit 0 on a whole match, 1 on a mismatch, 2 on an error |
+| `reanalyse <id> \| --all [--json]` | Rebuilds the report, `payload.c2` and the WAVs from `packets.ndjson`; the previous report is kept as `report.prev.json`, the card's label, notes and tags are kept |
 
 ## Config
 
@@ -37,5 +41,6 @@ stderr.
 ```
 
 The callsign comes from `--callsign`, else `operator_callsign`; with neither, `capture` exits 2 with "set a callsign:
---callsign or operator_callsign in config". `--only-sources` overrides `capture.only_sources`. Unknown keys are kept
-when the bench saves the file.
+--callsign or operator_callsign in config". `--only-sources` overrides `capture.only_sources`. `codec.c2fx_cli` names a c2fx
+`build` folder (the `M17BENCH_C2FX_CLI` environment variable overrides it); `codec.libcodec2` is `"auto"`, a library
+path, or `"off"`. Unknown keys are kept when the bench saves the file.

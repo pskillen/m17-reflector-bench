@@ -7,3 +7,4 @@ How `m17bench` behaves, one hub per feature area. Hubs are added with the behavi
 | Packet parsing and building (`m17bench.protocol`) | Shipped; no user-facing command yet. Facts: [protocol sources](../reference/protocol-sources.md) |
 | [Client link](client-link/README.md) (`m17bench.links`) | Shipped as a library; listen-only reflector link with keep-alive, relink and disconnect |
 | [Capture](capture/README.md) (`m17bench capture`, `m17bench.store`) | Shipped; foreground listen-only capture, recording store, offline `report`/`recordings`, `.m17s` import |
+| [Codecs](codecs/README.md) (`m17bench.codec`) | Shipped; c2fx CLI and optional libcodec2 backends, a WAV per recording, `decoders`/`decode`/`compare`/`reanalyse` |

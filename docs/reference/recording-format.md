@@ -11,6 +11,8 @@ them unchanged.
   payload.c2       the Codec 2 3200 frames, 8 bytes each
   report.json      the stream report (schema 1) plus id, files, decoders
   recording.json   the card: what a listing shows, plus label, notes and tags
+  audio.<decoder>.wav   the voice decoded by one backend (audio.c2fx.wav, audio.libcodec2.wav); none if no decoder
+  report.prev.json      only after `m17bench reanalyse`: the report it replaced
 ```
 
 `<data>` is `--data`, else `data_dir` in the config, else `$XDG_DATA_HOME/m17-reflector-bench` or
@@ -43,8 +45,8 @@ it (`m17bench.store.load_stream(folder)` gives the `Stream` back).
 | Key | Meaning |
 | --- | ------- |
 | `id` | The recording id |
-| `files` | `{"packets": "packets.ndjson", "c2": "payload.c2", "wav": {}}`; WAV files arrive with the codec step |
-| `decoders` | `{}` for now; filled by the codec step |
+| `files` | `{"packets": "packets.ndjson", "c2": "payload.c2", "wav": {"c2fx": "audio.c2fx.wav", ...}}`; `wav` maps each decoder name to its file, `{}` when no decoder was found |
+| `decoders` | One entry per decoder tried: `{"c2fx": {"version": "0.2.1", "file": "audio.c2fx.wav", "error": null}}`; a decoder that failed has `file` `null` and its `error` |
 | `import` | Imports only: `{"file": <source name>, "bad_lines": n}` |
 
 **`recording.json`** (the card):
@@ -60,6 +62,10 @@ it (`m17bench.store.load_stream(folder)` gives the `Stream` back).
 | `label`, `notes`, `tags` | Set by `m17bench recordings label`; `null`, `null`, `[]` at first |
 | `imported_from` | The source file name for imports, else `null` |
 | `timing` | `measured` (real arrival times) or `synthetic` (imports: 40 ms spacing, report `timing` is `null`) |
+
+**`audio.<decoder>.wav`**: mono, 16-bit, 8 kHz; 320 bytes (20 ms) per codec frame in `codec_frames(stream)`, lost
+frames as silence, so each decoder's WAV has the same length. Rebuilt by `m17bench reanalyse`. See
+[codecs](../features/codecs/README.md).
 
 ## Imported `.m17s` files
 

@@ -1,7 +1,7 @@
 # Capture
 
 **Status:** shipped: `m17bench capture` in the foreground, the recording store, offline `report`/`recordings`
-commands and `.m17s` import. WAVs and decoders arrive with the codec step; the daemon and retention later.
+commands, `.m17s` import and a WAV per decoder ([codecs](../codecs/README.md)). The daemon and retention come later.
 
 `m17bench capture --host <reflector> --module <module>` links to one module with a [client link](../client-link/README.md)
 (listen-only: it sends only `LSTN`, `PONG` and `DISC`, or `CONN` if the reflector refuses listen-only) and records each
