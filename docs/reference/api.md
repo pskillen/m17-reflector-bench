@@ -1,0 +1,75 @@
+# HTTP API
+
+`m17bench serve` serves this API on `http://127.0.0.1:<port>` (default port 8767, from `http.port` in the config or
+`--port`). The machine-readable contract is `GET /api/openapi.json` (OpenAPI 3); this page says the same in words.
+Route paths and JSON field names are public from this release on. Behaviour: [daemon](../features/daemon/README.md).
+
+## Auth
+
+Every request is checked in this order:
+
+1. **Host.** The `Host` header must be exactly `127.0.0.1` or `localhost`, with an optional port; otherwise 400
+   `Invalid Host`. This stops DNS-rebinding pages.
+2. **Pairing.** `GET <any path>?t=<token>` with the right token answers a small page that sets the `mb` cookie
+   (HttpOnly, SameSite=Strict, an HMAC of the token, never the token itself) and redirects to the same path without
+   `t`. A wrong token is 401.
+3. **Bearer.** `Authorization: Bearer <token>` is accepted for scripts; the token is the one line in `<data>/secret`.
+4. **Cookie.** Otherwise the `mb` cookie must match, or 401 `Not paired`. With the cookie, every write (`POST`, `PUT`,
+   `PATCH`, `DELETE`) and every WebSocket must carry an `Origin` equal to `http://<Host>`, or 403.
+
+CORS preflights are refused (403). Every response carries `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`,
+`X-Content-Type-Options: nosniff` and a `default-src 'self'` Content-Security-Policy. An unreadable secret answers 503.
+
+```bash
+curl -H "Authorization: Bearer $(cat ~/.local/share/m17-reflector-bench/secret)" http://127.0.0.1:8767/api/status
+```
+
+## Errors
+
+Errors are JSON `{"error": "<plain words>"}`: 400 for a bad request (a body or query that does not validate, an
+unknown field, a link field that cannot change), 401/403 as above, 404 for an unknown link, recording, file or route,
+409 for a link id already taken or a link that cannot start (no operator callsign), 503 for an unreadable secret. An
+unexpected failure is 500 `internal error` with the detail only in the daemon's log.
+
+## Routes
+
+| Route | Does |
+| ----- | ---- |
+| `GET /api/status` | `version`, `operator_callsign`, `started_utc`, `links` (as below), `decoders` (`name`, `found`, `version`, `path`, `why_not`), `recordings` (count) |
+| `GET /api/links` | Every configured link (below) |
+| `POST /api/links` | Add a link: `{"id"?, "kind": "client", "host", "port": 17000, "module", "capture": true, "enabled": true}`. `id` defaults to `<host>-<module>` in lower case; 201 with the link. An enabled link starts at once |
+| `PUT /api/links/{id}` | Change `module`, `capture` or `enabled` (any other field is 400). A new module relinks; `enabled: false` stops the link, `true` starts it |
+| `DELETE /api/links/{id}` | Stop and remove the link; 204 |
+| `POST /api/links/{id}/up` · `/down` | Start or stop the link now, without changing `enabled` in the config |
+| `PUT /api/links/{id}/capture` | `{"on": bool}`: write streams or only announce them; saved as the link's `capture` |
+| `GET /api/recordings` | `?since=<ISO UTC prefix>&src=<CALL>&issues=<bool>&limit=<1..500, default 100>&offset=<n>` → `{"total", "offset", "limit", "recordings": [card, ...]}`, newest first |
+| `GET /api/recordings/{id}` | `{"card", "report"}` |
+| `GET /api/recordings/{id}/report` | The [report](report.md) alone (schema 1) |
+| `GET /api/recordings/{id}/files/{name}` | One file of the recording: `.wav` (`audio/wav`), `.json`, `.ndjson`, `.c2` (`application/octet-stream`). Any other name, a path, or a file that is not there is 404 |
+| `PATCH /api/recordings/{id}` | `{"label"?, "notes"?, "tags"?}`; an empty string clears a field. Answers the new card |
+| `DELETE /api/recordings/{id}` | Delete the recording; 204 |
+| `GET /api/events` | Server-Sent Events, below |
+
+Cards and the recording folder are described in [recording format](recording-format.md).
+
+A **link** is its config fields (`id`, `kind`, `host`, `port`, `module`, `capture`, `enabled`) plus `running`,
+`state` (`idle`, `linking`, `linked`, `relinking`, `refused`, `stopped`), `status` (the live link: `mode`
+`listen`/`conn-fallback`, `callsign`, `designation`, `relinks`, `last_packet_mono_ns`, `refused_reason`; `null` when
+not running), `error` (why it could not start) and `active_streams` (`stream`, `sid`, `src`, `dst`, `frames`,
+`missing`).
+
+## Events
+
+`GET /api/events[?types=a,b]` is a `text/event-stream`. It opens with the comment `: subscribed`, then sends each
+event as `event: <type>` and `data: <JSON>`, with a `: keepalive` comment every 15 s. Every event has `type` and `utc`.
+An unknown type in `types` is 400. Each subscriber has a queue of 256 events; a client that falls behind loses the
+oldest.
+
+| Type | Fields |
+| ---- | ------ |
+| `link_status` | `link` and the link status fields above (`state`, `mode`, `host`, `port`, `module`, `callsign`, `designation`, `relinks`, `refused_reason`, ...) |
+| `stream_open` | `link`, `stream` (a key unique while open), `sid`, `src`, `dst`, `module`, `capture` |
+| `stream_progress` | `link`, `stream`, `frames`, `missing`; at most 4 a second per stream |
+| `stream_close` | `link`, `stream`, `sid`, `recorded`, `id` (only when recorded), `src`, `dst`, `frames`, `whole`, `ended_by` |
+| `recording_changed` | `id`, `card`: a new recording, or a label change |
+| `recording_deleted` | `id` |

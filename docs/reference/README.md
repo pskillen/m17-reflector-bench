@@ -8,3 +8,4 @@ Facts the code relies on, with their sources.
 | [report.md](report.md) | The per-stream report (schema 1), packet classes, verdict rule, codec frames and compare |
 | [recording-format.md](recording-format.md) | Recording folders on disk, every file, the card fields, `.m17s` import |
 | [cli.md](cli.md) | Commands, options, exit codes, `--json` and the config file |
+| [api.md](api.md) | The daemon's HTTP API: auth, every route, errors, events (`/api/openapi.json` is the contract) |

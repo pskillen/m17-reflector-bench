@@ -1,0 +1,40 @@
+# Daemon
+
+**Status:** shipped: `m17bench serve` runs every configured link in one process, records their streams and serves
+the [HTTP API](../../reference/api.md) on `127.0.0.1`. CLI client commands, the LAN option and the web view come
+later.
+
+## One process owns every socket
+
+`m17bench serve` is the one process that holds the reflector links. Each link in the config's `links` list gets a
+runtime: a listen-only [client link](../client-link/README.md), the stream assembler of [capture](../capture/README.md)
+and a 200 ms tick that closes streams on time. Enabled links start with the daemon; the API starts, stops, adds,
+changes and removes them, and saves every change back to the config file (written atomically, mode 0600). The
+foreground `m17bench capture` runs the same runtime for one link without the daemon.
+
+Nothing the daemon does sends a stream: links send only `LSTN`, `CONN`, `PONG` and `DISC`.
+
+## Capture on and off
+
+Each link has `capture` (default on). With it on, every stream that closes is written to the recording store, subject
+to `capture.only_sources`. With it off, streams are still assembled and announced on the event stream
+(`stream_open`, `stream_progress`, `stream_close` with `recorded: false`) but nothing is written. Change it with
+`PUT /api/links/{id}/capture`.
+
+## Where state lives
+
+| What | Where |
+| ---- | ----- |
+| Links, callsign, HTTP port | the config file (`~/.config/m17-reflector-bench/config.json` or `--config`) |
+| Recordings | `<data>/recordings/` ([recording format](../../reference/recording-format.md)) |
+| The API token | `<data>/secret`, mode 0600, made on first start |
+| The running daemon | `<data>/daemon.json`: `pid`, `host`, `port`, `tls`, `started_utc`, mode 0600; removed on exit |
+
+`serve` refuses to start while `daemon.json` names a live process; delete the file if that process is not m17bench.
+SIGINT and SIGTERM stop the daemon cleanly: event streams end, each link sends `DISC`, streams still open are written,
+and `daemon.json` is removed.
+
+## Access
+
+The API answers only on `127.0.0.1`, and only to requests that carry the token: `Authorization: Bearer <token>` for
+scripts, or a browser cookie set by opening the pairing link that `serve` prints. See [API](../../reference/api.md#auth).
