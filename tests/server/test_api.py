@@ -18,6 +18,8 @@ from m17bench.cli import build_parser
 from m17bench.cli._common import CliError
 from m17bench.cli.serve import run_serve
 from m17bench.server.runtime import read_daemon_json, write_daemon_json
+from m17bench.store import RecordingStore
+from m17bench.store.paths import PathError
 
 
 @pytest.fixture(autouse=True)
@@ -327,3 +329,54 @@ def test_plain_http_on_a_lan_address_needs_the_named_flag(
     with pytest.raises(CliError, match="stopped before listening"):
         asyncio.run(run_serve(build_parser().parse_args(base)))
     assert "warning: plain HTTP" in capsys.readouterr().err
+
+
+def test_file_route_refusals_reach_the_handler(fake_reflector, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import m17bench.server.app as app_module
+
+    entered: list[str] = []
+    refused: list[str] = []
+    real_folder, real_inside = app_module._folder, app_module.inside
+
+    def folder(daemon, rec_id):
+        entered.append(rec_id)
+        return real_folder(daemon, rec_id)
+
+    def inside(root, path):
+        try:
+            return real_inside(root, path)
+        except PathError:
+            refused.append(str(path))
+            raise
+
+    monkeypatch.setattr(app_module, "_folder", folder)
+    monkeypatch.setattr(app_module, "inside", inside)
+
+    async def body() -> None:
+        async with serving(fake_reflector(), tmp_path) as bench, bench.client() as c:
+            await wait_until(lambda: bench.fake.clients)
+            await bench.fake.send_to_clients("T", datagrams(0xAC2B))
+            await wait_until(lambda: len(RecordingStore(bench.data).list()) == 1)
+            rec_id = RecordingStore(bench.data).list()[0]["id"]
+            folder_path = RecordingStore(bench.data).path_of(rec_id)
+            secret = bench.data / "secret"
+            (folder_path / "x.json").symlink_to(os.path.relpath(secret, folder_path))
+            assert (folder_path / "x.json").read_text() == secret.read_text()  # the link would leak the token
+            (folder_path / ".hidden.json").write_text('{"hidden": "planted"}')
+            (folder_path / "a b.json").write_text('{"spaced": "planted"}')
+
+            for name, planted in (
+                ("x.json", None),
+                (".hidden.json", "hidden"),
+                ("a%20b.json", "spaced"),
+                ("a%00.json", None),
+            ):
+                entered.clear()
+                raw = f"/api/recordings/{rec_id}/files/{name}"
+                r = await c.get(httpx.URL(bench.base).copy_with(raw_path=raw.encode()))
+                assert r.status_code == 404 and r.json() == {"error": "not found"}, name
+                assert entered == [rec_id], name  # routing matched: get_file refused it
+                assert bench.token not in r.text and (planted is None or planted not in r.text)
+            assert refused == ["x.json"]  # the symlink passed the name check and inside() refused it
+
+    run(body())
