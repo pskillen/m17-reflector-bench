@@ -1,5 +1,5 @@
-"""Sending commands for the running daemon: ``arm``, ``disarm``, ``stop`` and ``send``. A refusal exits 3 and names
-its code."""
+"""Sending commands for the running daemon: ``arm``, ``disarm``, ``stop``, ``send`` and ``echo``. A refusal exits 3
+and names its code."""
 
 from __future__ import annotations
 
@@ -64,6 +64,32 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     add_data_arg(p)
     p.add_argument("--json", action="store_true", help="print the send object (with --wait: the report)")
     p.set_defaults(func=run(refusals(cmd_send)))
+
+    echo = subparsers.add_parser(
+        "echo", help="delayed echo: replay your own streams through the guard (alone: show its state)"
+    )
+    add_data_arg(echo)
+    echo.add_argument("--json", action="store_true", help="print the echo object")
+    echo.set_defaults(func=run(cmd_echo), echo_command=None)
+    sub = echo.add_subparsers(dest="echo_command", metavar="<subcommand>")
+    for name, words in (("on", "turn echo on (it is off whenever the daemon starts)"), ("off", "turn echo off")):
+        p = sub.add_parser(name, help=words)
+        add_data_arg(p)
+        p.add_argument("--json", action="store_true", help="print the echo object")
+        p.set_defaults(func=run(cmd_echo))
+    p = sub.add_parser("set", help="change echo settings (saved to the config)")
+    p.add_argument("--delay", type=float, metavar="S", help="seconds from the stream's end to the replay, 0.5 to 60")
+    p.add_argument(
+        "--sources",
+        metavar="CALL,...",
+        help="callsigns to echo, comma-separated; an empty string means the operator callsign only",
+    )
+    p.add_argument("--max", type=float, metavar="S", help="longest stream to echo, at most tx.max_stream_s")
+    p.add_argument("--target", metavar="LINK", help="link to replay on; an empty string means the stream's own link")
+    p.add_argument("--meta", choices=("text", "keep"), help="META text 'ECHO <src>' (text) or the stream's own (keep)")
+    add_data_arg(p)
+    p.add_argument("--json", action="store_true", help="print the echo object")
+    p.set_defaults(func=run(cmd_echo))
 
 
 def refusals(func):
@@ -199,4 +225,47 @@ def cmd_send(args: argparse.Namespace) -> int:
         if not args.json:
             print(f"send {event['send']} stopped" + (f": {event['error']}" if event.get("error") else ""))
         return EXIT_NEGATIVE
+    return EXIT_OK
+
+
+def echo_line(echo: dict) -> str:
+    sources = ", ".join(echo.get("sources") or []) or "the operator callsign"
+    line = (
+        f"echo {'on' if echo['enabled'] else 'off'}  {echo['state']}  delay {echo['delay_s']:g} s  "
+        f"max {echo['max_s']:g} s  sources {sources}  meta {echo['meta']}"
+    )
+    if echo.get("target"):
+        line += f"  on {echo['target']}"
+    pending = echo.get("pending")
+    if pending:
+        line += f"\n  waiting: {pending['src']} on {pending['link']} ({pending['sid']}) in {pending['due_in_s']:g} s"
+    return line
+
+
+def cmd_echo(args: argparse.Namespace) -> int:
+    api = api_of(args)
+    command = args.echo_command
+    if command is None:
+        echo = api.get("/api/status")["echo"]
+    elif command in ("on", "off"):
+        echo = api.put("/api/echo", {"enabled": command == "on"})
+    else:
+        body: dict = {}
+        if args.delay is not None:
+            body["delay_s"] = args.delay
+        if args.sources is not None:
+            body["sources"] = [c.strip() for c in args.sources.split(",") if c.strip()]
+        if args.max is not None:
+            body["max_s"] = args.max
+        if args.target is not None:
+            body["target"] = args.target.strip() or None
+        if args.meta is not None:
+            body["meta"] = args.meta
+        if not body:
+            raise CliError("say what to change: --delay, --sources, --max, --target or --meta")
+        echo = api.put("/api/echo", body)
+    if args.json:
+        emit_json(echo)
+    else:
+        print(echo_line(echo))
     return EXIT_OK

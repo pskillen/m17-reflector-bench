@@ -4,7 +4,8 @@
 ``EventHub`` fans events out to subscribers (the API's Server-Sent Events). ``Daemon`` holds the runtimes, the
 recording store, the transmit guard and sender, and the config, and saves link and ``tx.public_ok`` changes back to
 the config file. While the guard is armed (or a stream is still ending) every running link is in talk mode
-(``CONN``); disarmed, links listen.
+(``CONN``); disarmed, links listen. ``Daemon.echo`` hears every received stream open and close and replays the ones it
+accepts through ``start_send``.
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ from m17bench.store.clips import ClipError, ClipStore
 from m17bench.store.recordings import Derive, Recording, RecordingStore
 from m17bench.streams.analysis import analyse
 from m17bench.streams.assembler import Arrival, Assembler, Stream
+from m17bench.tx.echo import Echo
 from m17bench.tx.guard import FRAME_S, Guard, Refusal, Target, TxLimits
 from m17bench.tx.sender import Sender, check_payloads, dst_value, meta_blocks, reflector_dst
 
@@ -49,6 +51,7 @@ EVENT_TYPES = frozenset(
         "tx_state",
         "send_started",
         "send_finished",
+        "echo",
     }
 )
 MAX_REPEAT = 10
@@ -189,6 +192,8 @@ class LinkRuntime:
         on_status: Callable[[LinkStatus], None] | None = None,
         talk: Callable[[], bool] | None = None,
         clock: Callable[[], float] = time.monotonic,
+        on_open: Callable[[str, str], None] | None = None,
+        on_close: Callable[[str, Stream], None] | None = None,
     ) -> None:
         self.cfg_entry = {"lstn_fallback": True, **link_cfg}
         self.cfg = cfg
@@ -198,6 +203,8 @@ class LinkRuntime:
         self.timers = timers
         self.on_recording = on_recording
         self.on_status = on_status
+        self.on_open = on_open  # (link id, src) when a received stream opens
+        self.on_close = on_close  # (link id, stream) once a received stream is closed and announced
         self.talk = talk or (lambda: False)  # start in talk mode (sending armed)?
         self.clock = clock  # the guard's clock, for ``last_heard``
         self.last_heard: float | None = None  # clock() at the last stream datagram on this module
@@ -343,6 +350,8 @@ class LinkRuntime:
                     "capture": self.capture,
                 }
             )
+            if self.on_open is not None:
+                self.on_open(self.id, packet.lsd.src_call)
         else:
             for stream in self.assembler.active():
                 if stream.sid == packet.sid and stream.peer == peer:
@@ -371,6 +380,13 @@ class LinkRuntime:
             task.add_done_callback(self._writes.discard)
 
     async def _finish(self, stream: Stream) -> None:
+        try:
+            await self._write_and_announce(stream)
+        finally:
+            if self.on_close is not None:
+                self.on_close(self.id, stream)
+
+    async def _write_and_announce(self, stream: Stream) -> None:
         key = _stream_key(self.id, stream)
         self._progress_ns.pop(key, None)
         src = stream.packets[0].packet.lsd.src_call
@@ -467,6 +483,14 @@ class Daemon:
         self._send_task: asyncio.Task | None = None
         self._send_stop = asyncio.Event()
         self._recent: deque[dict] = deque(maxlen=RECENT_SENDS)
+        self.echo = Echo(
+            cfg.echo,
+            operator=lambda: self.cfg.operator_callsign,
+            is_ours=self.sender.is_ours,
+            start_send=self.start_send,
+            publish=self.events.publish,
+            max_stream_s=lambda: float(self.cfg.tx["max_stream_s"]),
+        )
 
     def _runtime(self, link_cfg: dict) -> LinkRuntime:
         return LinkRuntime(
@@ -479,6 +503,8 @@ class Daemon:
             on_recording=lambda rec: self.events.publish({"type": "recording_changed", "id": rec.id, "card": rec.card}),
             talk=lambda: self.talk,
             clock=self.tx_clock,
+            on_open=lambda link_id, src: self.echo.on_stream_open(link_id, src),
+            on_close=lambda link_id, stream: self.echo.on_stream_close(link_id, stream),
         )
 
     # -- sending --------------------------------------------------------------------------------------------------
@@ -674,6 +700,20 @@ class Daemon:
             }
             self._recent.appendleft({**info, **finished, "started_utc": started, "finished_utc": utc_now()})
             self.events.publish({"type": "send_finished", **finished})
+            self.echo.on_send_finished(finished)
+
+    async def update_echo(self, changes: dict) -> dict:
+        """Turn echo on or off and change its settings; the settings (never ``enabled``) are saved to the config."""
+        target = changes.get("target")
+        if isinstance(target, str) and target not in self.runtimes:
+            raise DaemonError(f"there is no link {target!r} to echo on", 400)
+        try:
+            status = self.echo.update(changes)
+        except ValueError as exc:
+            raise DaemonError(str(exc), 400) from None
+        if set(changes) - {"enabled"}:
+            self._save()
+        return status
 
     async def _tx_tick_loop(self) -> None:
         while True:
@@ -708,6 +748,8 @@ class Daemon:
                 await self._tx_ticker
             self._tx_ticker = None
         self._stopping = True  # no relinking to listen on the way out
+        self.echo.enabled = False  # streams closed on the way out are not echoed
+        self.echo.close()
         self._send_stop.set()
         self.guard.disarm()
         if self._send_task is not None and not self._send_task.done():
@@ -750,6 +792,7 @@ class Daemon:
             "decoders": describe(self.cfg),
             "recordings": len(self.store.list()),
             "tx": self.tx_state(),
+            "echo": self.echo.status(),
         }
 
     # -- links ----------------------------------------------------------------------------------------------------

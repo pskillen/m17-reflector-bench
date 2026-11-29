@@ -196,6 +196,37 @@ class SendOut(BaseModel):
     clip: str | None = None
 
 
+class EchoIn(BaseModel):
+    """Echo changes; only the fields given change. Everything but ``enabled`` is saved to the config."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool | None = Field(None, description="turn echo on or off (always off when the daemon starts)")
+    delay_s: float | None = Field(None, description="seconds from the stream's end to the replay, 0.5 to 60")
+    sources: list[str] | None = Field(None, description="callsigns to echo; empty: the operator callsign only")
+    max_s: float | None = Field(None, description="longest stream to echo, at most tx.max_stream_s")
+    target: str | None = Field(None, description="the link to replay on; null: the link the stream came from")
+    meta: str | None = Field(None, description="text (META text 'ECHO <src>') or keep (the stream's own META)")
+
+
+class EchoOut(BaseModel):
+    """The echo controller's state; ``echo`` events carry ``phase``, ``link``, ``src``, ``sid``, ``reason``, ``send``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    enabled: bool
+    delay_s: float
+    sources: list[str]
+    max_s: float
+    target: str | None
+    meta: str
+    state: str = Field(description="idle | waiting | replaying")
+    pending: dict[str, Any] | None = Field(
+        description="the echo waiting for its delay: link, src, sid, frames, due_in_s"
+    )
+    recent: list[dict[str, Any]] = Field([], description="the last ten echo outcomes, newest first")
+
+
 class StatusOut(BaseModel):
     version: str
     operator_callsign: str | None
@@ -204,6 +235,7 @@ class StatusOut(BaseModel):
     decoders: list[DecoderOut]
     recordings: int
     tx: TxStateOut
+    echo: EchoOut
 
 
 class Card(BaseModel):
@@ -439,6 +471,10 @@ def create_app(
             meta_text=body.meta_text,
             callsign=body.callsign,
         )
+
+    @app.put("/api/echo", response_model=EchoOut, responses=ERRORS)
+    async def change_echo(body: EchoIn) -> dict:
+        return await daemon.update_echo(body.model_dump(exclude_unset=True))
 
     # -- recordings -----------------------------------------------------------------------------------------------
 

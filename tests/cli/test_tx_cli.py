@@ -52,3 +52,26 @@ def test_arm_with_no_callsign_exits_3(tmp_path: Path, capsys: pytest.CaptureFixt
     finally:
         bench.stop()
     assert bench.fake.count(b"CONN") == 0
+
+
+def test_echo_on_off_and_set(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    bench = RunningDaemon(tmp_path).start()
+    try:
+        capsys.readouterr()
+        assert main(bench.argv("echo")) == EXIT_OK
+        assert capsys.readouterr().out.startswith("echo off  idle  delay 2 s")
+        assert main(bench.argv("echo", "on", "--json")) == EXIT_OK
+        assert json.loads(capsys.readouterr().out)["enabled"] is True
+        assert main(bench.argv("echo", "set", "--delay", "3", "--sources", "ab1cd,N0CALL", "--meta", "keep")) == 0
+        out = capsys.readouterr().out
+        assert "delay 3 s" in out and "sources AB1CD, N0CALL" in out and "meta keep" in out
+        assert main(bench.argv("echo", "set", "--sources", "*")) == 2
+        assert "reflector listener" in capsys.readouterr().err
+        assert main(bench.argv("echo", "set")) == 2
+        assert main(bench.argv("echo", "off")) == EXIT_OK
+        assert capsys.readouterr().out.startswith("echo off")
+    finally:
+        bench.stop()
+    saved = json.loads(bench.config.read_text())["echo"]
+    assert saved["delay_s"] == 3 and saved["sources"] == ["AB1CD", "N0CALL"] and "enabled" not in saved
+    assert not {d[:4] for d, _ in bench.fake.received} & {b"M17 ", b"M17P"}

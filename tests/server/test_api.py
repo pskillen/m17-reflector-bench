@@ -248,6 +248,7 @@ def test_link_routes_and_errors(fake_reflector, tmp_path: Path) -> None:
                 ("POST", "/api/tx/disarm"),
                 ("POST", "/api/tx/stop"),
                 ("POST", "/api/sends"),
+                ("PUT", "/api/echo"),
             }
             assert paths == expected
             assert (await c.get("/docs")).status_code == 404
