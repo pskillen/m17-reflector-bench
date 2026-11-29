@@ -15,7 +15,10 @@ def test_missing_file_gives_defaults(tmp_path: Path, monkeypatch: pytest.MonkeyP
     config = load_config(tmp_path / "none.json")
     assert config.operator_callsign is None and config.link_suffix == "B"
     assert config.data_dir == tmp_path / "xdg" / "m17-reflector-bench"
-    assert config.capture == {"only_sources": []} and config.codec == {"c2fx_cli": None, "libcodec2": "auto"}
+    assert config.capture == {"only_sources": [], "retention_days": None, "max_gb": None} and config.codec == {
+        "c2fx_cli": None,
+        "libcodec2": "auto",
+    }
 
 
 def test_fields_and_unknown_keys_round_trip(tmp_path: Path) -> None:
@@ -56,6 +59,9 @@ def test_links_and_http_get_defaults(tmp_path: Path) -> None:
         '{"links": [{"id": "a", "host": "h", "module": "AB"}]}',
         '{"links": [{"id": "a", "host": "h", "module": "A"}, {"id": "a", "host": "h", "module": "B"}]}',
         '{"http": {"port": "x"}}',
+        '{"capture": {"retention_days": "7"}}',
+        '{"capture": {"retention_days": 1.5}}',
+        '{"capture": {"max_gb": -1}}',
     ],
 )
 def test_bad_config_raises(tmp_path: Path, text: str) -> None:

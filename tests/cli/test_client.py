@@ -208,3 +208,25 @@ def test_recordings_are_the_same_through_the_api_and_offline(
     assert run_json(capsys, running_daemon.argv("recordings", "ls", "--json")) == (0, online)
     assert run_json(capsys, running_daemon.argv("recordings", "files", rec_id, "--json")) == (0, online_files)
     assert run_json(capsys, running_daemon.argv("recordings", "show", rec_id, "--json")) == (0, online_show)
+
+
+def test_prune_through_the_api_and_offline(tmp_path: Path, capsys, subscribed) -> None:
+    bench = RunningDaemon(tmp_path).start()
+    try:
+        thread, _ = in_thread(main, bench.argv("wait", "--stream", "--timeout", "10"))
+        assert subscribed.wait(5)
+        bench.send(0xAC2B)
+        thread.join(10)
+        code, [result] = run_json(capsys, bench.argv("recordings", "prune", "--dry-run", "--json"))
+        assert code == 0 and result == {"removed": [], "dry_run": True}  # no limits set
+    finally:
+        bench.stop()
+    raw = json.loads(bench.config.read_text())
+    raw["capture"] = {"only_sources": [], "retention_days": 0, "max_gb": None}
+    bench.config.write_text(json.dumps(raw))
+    code, [result] = run_json(capsys, bench.argv("recordings", "prune", "--dry-run", "--json"))
+    assert code == 0 and result["dry_run"] is True and len(result["removed"]) == 1
+    assert len(run_json(capsys, bench.argv("recordings", "ls", "--json"))[1]) == 1
+    code, [result] = run_json(capsys, bench.argv("recordings", "prune", "--json"))
+    assert code == 0 and len(result["removed"]) == 1
+    assert run_json(capsys, bench.argv("recordings", "ls", "--json")) == (0, [])

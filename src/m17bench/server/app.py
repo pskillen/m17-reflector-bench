@@ -149,6 +149,17 @@ class RecordingList(BaseModel):
     recordings: list[Card]
 
 
+class PruneIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    dry_run: bool = False
+
+
+class PruneOut(BaseModel):
+    removed: list[str]
+    dry_run: bool
+
+
 class Report(BaseModel):
     """Report schema 1 (docs/reference/report.md); every field is passed through."""
 
@@ -310,6 +321,11 @@ def create_app(
     ) -> dict:
         cards = daemon.store.list(since=since, src=src, issues=issues)
         return {"total": len(cards), "offset": offset, "limit": limit, "recordings": cards[offset : offset + limit]}
+
+    @app.post("/api/recordings/prune", response_model=PruneOut, responses=ERRORS)
+    async def prune_recordings(body: PruneIn | None = None) -> dict:
+        dry_run = bool(body and body.dry_run)
+        return {"removed": await daemon.prune(dry_run=dry_run), "dry_run": dry_run}
 
     @app.get("/api/recordings/{rec_id}", response_model=RecordingOut, responses=ERRORS)
     async def get_recording(rec_id: str) -> dict:

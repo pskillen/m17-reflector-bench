@@ -35,6 +35,7 @@ EVENT_TYPES = frozenset(
     {"link_status", "stream_open", "stream_progress", "stream_close", "recording_changed", "recording_deleted"}
 )
 LINK_CHANGEABLE = ("module", "capture", "enabled")
+PRUNE_EVERY_S = 3600.0
 
 
 class DaemonError(Exception):
@@ -407,6 +408,7 @@ class Daemon:
         self.timers = timers
         self.started_utc: str | None = None
         self.runtimes: dict[str, LinkRuntime] = {}
+        self._pruner: asyncio.Task | None = None
 
     def _runtime(self, link_cfg: dict) -> LinkRuntime:
         return LinkRuntime(
@@ -424,6 +426,8 @@ class Daemon:
     async def start(self) -> None:
         """Make a runtime per configured link and start the enabled ones. A link that cannot start keeps its error."""
         self.started_utc = utc_now()
+        await self.prune()
+        self._pruner = asyncio.get_running_loop().create_task(self._prune_loop(), name="prune")
         for link_cfg in self.cfg.links:
             runtime = self.runtimes.setdefault(link_cfg["id"], self._runtime(link_cfg))
             if link_cfg.get("enabled", True):
@@ -432,7 +436,32 @@ class Daemon:
 
     async def stop(self) -> None:
         """Disconnect every link and write every open stream."""
+        if self._pruner is not None:
+            self._pruner.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._pruner
+            self._pruner = None
         await asyncio.gather(*(r.stop() for r in self.runtimes.values()), return_exceptions=True)
+
+    async def prune(self, *, dry_run: bool = False) -> list[str]:
+        """Apply ``capture.retention_days`` and ``capture.max_gb``; publish ``recording_deleted`` for each removal."""
+        days, max_gb = self.cfg.capture.get("retention_days"), self.cfg.capture.get("max_gb")
+        if days is None and max_gb is None:
+            return []
+        try:
+            removed = await asyncio.to_thread(self.store.prune, retention_days=days, max_gb=max_gb, dry_run=dry_run)
+        except OSError:
+            log.exception("could not prune recordings")
+            return []
+        if not dry_run:
+            for rec_id in removed:
+                self.events.publish({"type": "recording_deleted", "id": rec_id})
+        return removed
+
+    async def _prune_loop(self) -> None:
+        while True:
+            await asyncio.sleep(PRUNE_EVERY_S)
+            await self.prune()
 
     def status(self) -> dict:
         from m17bench.codec.registry import describe

@@ -1,4 +1,4 @@
-"""``report``, ``recordings ls|show|report|files|label|rm`` and ``import``.
+"""``report``, ``recordings ls|show|report|files|label|rm|prune`` and ``import``.
 
 The recordings commands go through the daemon's API when one is running on the data dir (so it announces changes),
 and read the store directly when none is. ``import`` always writes the store directly.
@@ -69,6 +69,12 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     add_data_arg(p)
     p.add_argument("--json", action="store_true", help='print {"id": ..., "files": [...]}')
     p.set_defaults(func=_run(cmd_files))
+
+    p = sub.add_parser("prune", help="delete old recordings by capture.retention_days and capture.max_gb")
+    p.add_argument("--dry-run", action="store_true", help="say what would go; delete nothing")
+    add_data_arg(p)
+    p.add_argument("--json", action="store_true", help='print {"removed": [...], "dry_run": ...}')
+    p.set_defaults(func=_run(cmd_prune))
 
     p = sub.add_parser("label", help="set a recording's label, notes or tags")
     p.add_argument("id")
@@ -292,6 +298,30 @@ def cmd_files(args: argparse.Namespace) -> int:
         emit_json({"id": args.id, "file": args.get, "path": str(out)})
     else:
         print(f"wrote {out}")
+    return EXIT_OK
+
+
+def cmd_prune(args: argparse.Namespace) -> int:
+    api = _api(args)
+    if api is not None:
+        result = api.post("/api/recordings/prune", {"dry_run": args.dry_run})
+    else:
+        config = config_of(args)
+        days, max_gb = config.capture.get("retention_days"), config.capture.get("max_gb")
+        if days is None and max_gb is None:
+            print("m17bench: no retention limit is set (capture.retention_days, capture.max_gb)", file=sys.stderr)
+        removed = RecordingStore(data_dir_of(args, config)).prune(
+            retention_days=days, max_gb=max_gb, dry_run=args.dry_run
+        )
+        result = {"removed": removed, "dry_run": args.dry_run}
+    if args.json:
+        emit_json(result)
+    else:
+        verb = "would remove" if result["dry_run"] else "removed"
+        for rec_id in result["removed"]:
+            print(f"{verb} {rec_id}")
+        if not result["removed"]:
+            print("nothing to prune")
     return EXIT_OK
 
 

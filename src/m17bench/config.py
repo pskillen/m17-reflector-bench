@@ -25,7 +25,7 @@ class ConfigError(ValueError):
 
 
 def _default_capture() -> dict:
-    return {"only_sources": []}
+    return {"only_sources": [], "retention_days": None, "max_gb": None}
 
 
 def _default_codec() -> dict:
@@ -125,6 +125,11 @@ def load_config(path: Path) -> Config:
         config.capture = {**_default_capture(), **_expect(raw, "capture", (dict,), path)}
         if not isinstance(config.capture["only_sources"], list):
             raise ConfigError(f"{path}: capture.only_sources must be a list of callsigns")
+        for key in ("retention_days", "max_gb"):
+            value = config.capture[key]
+            kinds = (int,) if key == "retention_days" else (int, float)
+            if value is not None and (isinstance(value, bool) or not isinstance(value, kinds) or value < 0):
+                raise ConfigError(f"{path}: capture.{key} must be a number, 0 or more, or null")
     if "codec" in raw:
         config.codec = {**_default_codec(), **_expect(raw, "codec", (dict,), path)}
     if "links" in raw:

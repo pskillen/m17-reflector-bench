@@ -13,7 +13,7 @@ import re
 import shutil
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from m17bench.protocol.packets import StreamPacket
@@ -31,6 +31,7 @@ PARTIAL = ".partial"
 # Writes extra files in the recording dir; returns {"wav": {...}, "decoders": {...}} (merged into the report).
 Derive = Callable[[Path, list[bytes | None]], dict]
 
+GB = 1_000_000_000  # max_gb counts decimal gigabytes
 _ID_RE = re.compile(r"(\d{4})(\d{2})\d{2}T\d{6}\.\d{3}Z-[A-Z]-[0-9a-f]{4}(?:-\d+)?")
 
 
@@ -308,3 +309,50 @@ class RecordingStore:
 
     def remove(self, id: str) -> None:
         shutil.rmtree(self.path_of(id))
+
+    def size_bytes(self) -> int:
+        """Every file under ``recordings/``, partial folders included."""
+        if not self.root.is_dir():
+            return 0
+        return sum(p.lstat().st_size for p in self.root.rglob("*") if p.is_file() and not p.is_symlink())
+
+    def prune(
+        self,
+        *,
+        retention_days: float | None,
+        max_gb: float | None,
+        dry_run: bool = False,
+        now: datetime | None = None,
+    ) -> list[str]:
+        """Delete recordings older than ``retention_days``, then the oldest until ``recordings/`` fits ``max_gb``.
+
+        A recording with a label or a tag is never deleted. ``None`` turns a limit off. Returns the ids deleted
+        (with ``dry_run``, the ids that would be), oldest first.
+        """
+        if retention_days is None and max_gb is None:
+            return []
+        candidates = [c for c in self.list() if not c.get("label") and not c.get("tags")]
+        candidates.sort(key=lambda c: (c.get("started_utc") or "", c["id"]))  # oldest first
+        doomed: list[str] = []
+        if retention_days is not None:
+            cutoff = (now or datetime.now(UTC)) - timedelta(days=retention_days)
+            stamp = cutoff.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+            doomed = [c["id"] for c in candidates if (c.get("started_utc") or "") < stamp]
+        if max_gb is not None:
+            budget = int(max_gb * GB)
+            total = self.size_bytes() - sum(self._folder_bytes(i) for i in doomed)
+            for card in candidates:
+                if total <= budget:
+                    break
+                if card["id"] in doomed:
+                    continue
+                doomed.append(card["id"])
+                total -= self._folder_bytes(card["id"])
+        if not dry_run:
+            for rec_id in doomed:
+                shutil.rmtree(self.path_of(rec_id), ignore_errors=True)
+        return doomed
+
+    def _folder_bytes(self, id: str) -> int:
+        path = self.path_of(id)
+        return sum(p.lstat().st_size for p in path.rglob("*") if p.is_file() and not p.is_symlink())

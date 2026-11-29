@@ -109,3 +109,34 @@ def test_link_changes_are_saved(tmp_path: Path) -> None:
         await daemon.stop()
 
     asyncio.run(body())
+
+
+def test_the_daemon_prunes_at_start_and_announces_it(fake_reflector, tmp_path: Path) -> None:
+    from streams._streams_helpers import clean, make_stream
+
+    from m17bench.store import RecordingStore
+
+    async def body() -> None:
+        fake = fake_reflector()
+        host, port = await fake.start()
+        data = tmp_path / "data"
+        store = RecordingStore(data)
+        old = store.write(make_stream(clean(78)), link="m17-tst", module="T").id  # 2026-11-29: days ago by now
+        kept = store.write(make_stream(clean(78)), link="m17-tst", module="T").id
+        store.label(kept, label="keep")
+        config_path = write_config(tmp_path / "config.json", data, host, port)
+        raw = json.loads(config_path.read_text())
+        raw["capture"] = {"retention_days": 0}
+        config_path.write_text(json.dumps(raw))
+        daemon = Daemon(load_config(config_path), config_path=config_path, decoders=[])
+        sub = daemon.events.subscribe({"recording_deleted"})
+        await daemon.start()
+        try:
+            event = await sub.get(5)
+            assert event is not None and event["type"] == "recording_deleted" and event["id"] == old
+            assert [c["id"] for c in daemon.store.list()] == [kept]
+        finally:
+            await daemon.stop()
+            await fake.stop()
+
+    asyncio.run(body())
