@@ -1,12 +1,16 @@
-"""Per-packet classes and codec frames for one assembled stream.
+"""Per-packet classes, codec frames and the schema-1 report for one assembled stream.
 
 See docs/reference/report.md for the classes table.
 """
 
 from __future__ import annotations
 
+import itertools
+import statistics
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
+from m17bench.protocol.lsd import MetaTextCollector, decode_meta
 from m17bench.protocol.packets import FN_MASK
 from m17bench.streams.assembler import Stream
 
@@ -146,3 +150,164 @@ def codec_frames(stream: Stream, *, decode_bad: bool = False) -> list[bytes | No
         else:
             frames.extend((payload[:CODEC_FRAME_LEN], payload[CODEC_FRAME_LEN:]))
     return frames
+
+
+SCHEMA = 1
+SLOT_NS = 40_000_000  # one stream frame
+LATE_NS = 60_000_000  # a frame later than this after its slot counts as late
+
+
+def _percentile(sorted_values: list[float], q: float) -> float:
+    """Linear-interpolated percentile of an already sorted list (``q`` in 0-100)."""
+    if len(sorted_values) == 1:
+        return sorted_values[0]
+    pos = (len(sorted_values) - 1) * q / 100
+    low = int(pos)
+    high = min(low + 1, len(sorted_values) - 1)
+    return sorted_values[low] + (sorted_values[high] - sorted_values[low]) * (pos - low)
+
+
+def _utc_iso(t_utc_ns: int) -> str:
+    seconds, ns = divmod(t_utc_ns, 1_000_000_000)
+    stamp = datetime.fromtimestamp(seconds, tz=UTC).strftime("%Y-%m-%dT%H:%M:%S")
+    return f"{stamp}.{ns // 1000:06d}Z"
+
+
+def _fn_list(slots: list[int]) -> str:
+    return ", ".join(str(s % FN_MODULUS) for s in slots)
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+
+
+def _meta_json(stream: Stream, classes: list[PacketClass]) -> dict:
+    good = [stream.packets[pc.index].packet for pc in classes if pc.cls in IN_SEQUENCE]
+    if not good:
+        return {"kind": "unknown"}
+    first = good[0].lsd
+    described = decode_meta(first.stream_type, first.meta)
+    if described["kind"] != "text":
+        return {"kind": described["kind"], "hex": described["hex"]}
+    collector = MetaTextCollector()
+    for p in good:
+        collector.feed(p.lsd.meta)
+    return {"kind": "text", "text": collector.text}
+
+
+def analyse(stream: Stream, *, module: str | None, synthetic_timing: bool = False, own_call: str | None = None) -> dict:
+    """Report schema 1 for one stream, without ``id``, ``files`` and ``decoders`` (the store adds those).
+
+    ``synthetic_timing`` is for imports with no real arrival times: ``timing`` is ``null`` and ``duration_s`` comes
+    from the frame count. ``own_call`` sets ``self`` when the stream's source is our own callsign.
+    """
+    classes = classify_packets(stream)
+    first_packet = stream.packets[0].packet if stream.packets else None
+    lsd = first_packet.lsd if first_packet else None
+    stream_type = lsd.stream_type if lsd else None
+
+    first_seen: dict[int, int] = {}  # slot -> packet index of its first in-sequence copy
+    counts = dict.fromkeys(("repeat", "conflict", "late", "crc_fail", "trailer", "auth", "sig"), 0)
+    lsd_changes = lsd_changes_illegal = 0
+    for pc in classes:
+        if pc.cls in IN_SEQUENCE:
+            first_seen.setdefault(pc.slot, pc.index)
+        if pc.cls in counts:
+            counts[pc.cls] += 1
+        lsd_changes += pc.lsd_change
+        lsd_changes_illegal += pc.lsd_change_illegal
+
+    if first_seen:
+        first_slot, last_slot = min(first_seen), max(first_seen)
+        expected = last_slot - first_slot + 1
+        missing = [s for s in range(first_slot, last_slot + 1) if s not in first_seen]
+        first_fn, last_fn = first_slot % FN_MODULUS, last_slot % FN_MODULUS
+    else:
+        expected, missing, first_fn, last_fn = 0, [], None, None
+
+    frames = {
+        "first_fn": first_fn,
+        "last_fn": last_fn,
+        "expected": expected,
+        "ok": len(first_seen),
+        "missing": [s % FN_MODULUS for s in missing],
+        "repeats": counts["repeat"],
+        "conflicts": counts["conflict"],
+        "late": counts["late"],
+        "crc_fail": counts["crc_fail"],
+        "trailer": counts["trailer"],
+        "lsd_changes": lsd_changes,
+        "lsd_changes_illegal": lsd_changes_illegal,
+        "auth": counts["auth"],
+        "sig": counts["sig"],
+    }
+
+    timing = None
+    late_slots: list[int] = []
+    if not synthetic_timing and len(stream.packets) >= 2:
+        times = [r.arrival.t_mono_ns for r in stream.packets]
+        gaps = sorted((b - a) / 1e6 for a, b in itertools.pairwise(times))
+        origin_ns = times[0]
+        origin_slot = next((pc.slot for pc in classes if pc.slot is not None), None)
+        if origin_slot is not None:
+            for slot, index in sorted(first_seen.items()):
+                due = origin_ns + (slot - origin_slot) * SLOT_NS
+                if times[index] - due > LATE_NS:
+                    late_slots.append(slot)
+        timing = {
+            "interarrival_ms": {
+                "mean": round(statistics.fmean(gaps), 1),
+                "p50": round(statistics.median(gaps), 1),
+                "p95": round(_percentile(gaps, 95), 1),
+                "max": round(gaps[-1], 1),
+            },
+            "late_frames": len(late_slots),
+        }
+
+    if synthetic_timing or not stream.packets:
+        duration_s = round(expected * SLOT_NS / 1e9, 3)
+    else:
+        duration_s = round((stream.last_arrival.t_mono_ns - stream.first_arrival.t_mono_ns) / 1e9, 3)
+
+    reasons = []
+    if missing:
+        reasons.append(f"{_plural(len(missing), 'frame')} missing: {_fn_list(missing)}")
+    if counts["conflict"]:
+        reasons.append(f"{_plural(counts['conflict'], 'frame')} repeated with a different payload")
+    if counts["crc_fail"]:
+        reasons.append(f"{_plural(counts['crc_fail'], 'packet')} failed the CRC")
+    if counts["late"]:
+        reasons.append(f"{_plural(counts['late'], 'frame')} arrived out of order")
+    if late_slots:
+        reasons.append(f"{_plural(len(late_slots), 'frame')} more than 60 ms late: {_fn_list(late_slots)}")
+    if not first_seen:
+        reasons.append("no frames received")
+
+    src = lsd.src_call if lsd else None
+    return {
+        "schema": SCHEMA,
+        "link": stream.link,
+        "module": module,
+        "sid": f"{stream.sid & 0xFFFF:04x}",
+        "src": src,
+        "dst": lsd.dst_call if lsd else None,
+        "type": None
+        if stream_type is None
+        else {
+            "raw": f"0x{stream_type.raw:04X}",
+            "mode": stream_type.mode,
+            "data": stream_type.data,
+            "encryption": stream_type.encryption,
+            "can": stream_type.can,
+            "signed": stream_type.signed,
+        },
+        "meta": _meta_json(stream, classes),
+        "started_utc": _utc_iso(stream.first_arrival.t_utc_ns) if stream.packets else None,
+        "duration_s": duration_s,
+        "ended_by": stream.ended_by,
+        "packets": len(stream.packets),
+        "frames": frames,
+        "timing": timing,
+        "self": own_call is not None and src == own_call,
+        "verdict": {"whole": not reasons, "reasons": reasons},
+    }
