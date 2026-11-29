@@ -304,8 +304,11 @@ class ClipStore:
             folder = inside(self.root, folder.relative_to(self.root))
         except (PathError, ValueError):
             raise ClipError(f"{folder} is not a clip folder") from None
-        card = json.loads((folder / CARD).read_text(encoding="utf-8"))
-        data = (folder / PAYLOADS).read_bytes()
+        try:
+            card = json.loads((folder / CARD).read_text(encoding="utf-8"))
+            data = (folder / PAYLOADS).read_bytes()
+        except (ValueError, OSError) as exc:  # a damaged or unreadable clip: JSONDecodeError, UnicodeDecodeError, OSError
+            raise ClipError(f"clip {folder.name} cannot be read: {exc}") from None
         if len(data) % PAYLOAD_BYTES:
             raise ClipError(f"clip {folder.name}: {PAYLOADS} is damaged")
         return Clip(folder.name, folder, card, _split(data, PAYLOAD_BYTES))

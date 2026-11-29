@@ -182,3 +182,15 @@ def test_list_has_builtins_before_storing_them(tmp_path: Path) -> None:
     assert not store.root.exists()  # listing writes nothing
     tone = store.builtin("tone")
     assert next(c for c in store.list() if c["name"] == "tone")["added_utc"] == tone.card["added_utc"]
+
+
+def test_a_damaged_clip_is_a_clip_error_not_a_crash(tmp_path: Path) -> None:
+    store = ClipStore(tmp_path)
+    clip = store.add_file(write(tmp_path / "y.bin", bytes(range(32))), encoder=None)
+    (clip.path / "clip.json").write_text("{not json", encoding="utf-8")
+    with pytest.raises(ClipError, match="cannot be read"):
+        store.get(clip.id)
+    (clip.path / "clip.json").write_text("{}", encoding="utf-8")
+    (clip.path / "payloads.bin").unlink()
+    with pytest.raises(ClipError, match="cannot be read"):
+        store.get(clip.id)

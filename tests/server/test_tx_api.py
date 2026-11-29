@@ -210,6 +210,34 @@ def test_public_ok_is_saved_and_a_second_daemon_starts_disarmed(fake_reflector, 
     run(body())
 
 
+def test_every_api_route_needs_the_token_and_cookie_writes_need_origin(fake_reflector, tmp_path: Path) -> None:
+    """Walks the OpenAPI document, so a route added later cannot be left outside the middleware."""
+
+    async def body() -> None:
+        async with serving(fake_reflector(), tmp_path) as bench, bench.client() as authed:
+            spec = (await authed.get("/api/openapi.json")).json()
+            routes = [
+                (method.upper(), path.replace("{", "").replace("}", ""))
+                for path, item in spec["paths"].items()
+                for method in item
+                if method in ("get", "post", "put", "patch", "delete")
+            ]
+            assert len(routes) >= 25
+            async with httpx.AsyncClient(base_url=bench.base) as anon:
+                for method, path in routes:
+                    r = await anon.request(method, path)
+                    assert r.status_code == 401, (method, path)
+                r = await anon.get("/", params={"t": bench.token})
+                assert r.status_code == 200 and "mb" in anon.cookies
+                for method, path in routes:
+                    if method != "GET":
+                        r = await anon.request(method, path)
+                        assert r.status_code == 403, (method, path, r.status_code)
+            assert bench.fake.count(b"M17 ") == 0
+
+    run(body())
+
+
 def test_a_cookie_paired_arm_needs_origin(fake_reflector, tmp_path: Path) -> None:
     async def body() -> None:
         async with serving(fake_reflector(), tmp_path) as bench, httpx.AsyncClient(base_url=bench.base) as anon:
