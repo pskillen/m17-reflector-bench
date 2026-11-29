@@ -8,11 +8,14 @@ The rules, each announced as an ``echo`` event ``{type, phase, link, src, sid, r
 
 - echo off: nothing happens;
 - a source not in ``sources`` (empty: the operator callsign only) is ``skipped``/``not_allowed``;
-- a stream we sent ourselves is ``skipped``/``ours``; one with no voice payloads ``skipped``/``empty``; one longer
+- a stream we sent ourselves is ``skipped``/``ours``, and so is one whose META text starts ``ECHO `` (an echo of an
+  echo, whichever bench made it); one with no voice payloads ``skipped``/``empty``; one longer
   than ``max_s`` ``skipped``/``too_long``;
 - otherwise it becomes the one pending echo (``waiting``), due ``delay_s`` after its close. A newer accepted close
   replaces it (``replaced``); the same source keying up again drops it (``dropped``/``new_stream``), as does turning
   echo off (``dropped``/``off``);
+- when it is due, ``ours`` and the allow-list are checked again (a send of ours may have been recorded since the close,
+  or ``sources`` changed): a stream that fails is ``skipped``;
 - when it is due it is sent (``replaying``, with ``send``), then ``sent``, ``refused`` (``reason``: the guard's code,
   e.g. ``disarmed``), ``stopped`` or ``failed`` when its ``send_finished`` arrives. A send refused at once is
   ``refused`` straight away.
@@ -28,6 +31,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from m17bench.config import ConfigError, normalise_echo
+from m17bench.protocol.lsd import Lsd, decode_meta
 from m17bench.store.clips import payloads_from_stream
 from m17bench.streams.assembler import Stream
 from m17bench.tx.guard import FRAME_S, Refusal
@@ -46,10 +50,20 @@ class _Pending:
     payloads: list[bytes]
     meta: bytes
     due: float
+    stream: Stream
     task: asyncio.Task | None = None
 
     def event(self) -> dict:
         return {"link": self.link, "src": self.src, "sid": self.sid}
+
+
+def _is_echo_text(lsd: Lsd) -> bool:
+    """Whether the stream's first META block is text starting ``ECHO ``: what an echo's own send carries."""
+    try:
+        described = decode_meta(lsd.stream_type, lsd.meta)
+    except (KeyError, ValueError):
+        return False
+    return described.get("kind") == "text" and str(described.get("text", "")).upper().startswith("ECHO ")
 
 
 class Echo:
@@ -168,7 +182,7 @@ class Echo:
         if src not in self._allowed():
             self._announce("skipped", where, reason="not_allowed")
             return
-        if self._is_ours(stream):
+        if self._is_ours(stream) or _is_echo_text(lsd):
             self._announce("skipped", where, reason="ours")
             return
         try:
@@ -193,6 +207,7 @@ class Echo:
             payloads,
             bytes(lsd.meta),
             self._clock() + float(self.settings["delay_s"]),
+            stream,
         )
         self._pending = pending
         self._announce("waiting", where, delay_s=self.settings["delay_s"])
@@ -204,6 +219,12 @@ class Echo:
         if self._pending is not pending:
             return
         self._pending = None
+        if pending.src not in self._allowed():
+            self._announce("skipped", pending.event(), reason="not_allowed")
+            return
+        if self._is_ours(pending.stream):
+            self._announce("skipped", pending.event(), reason="ours")
+            return
         await self._fire(pending)
 
     async def _fire(self, pending: _Pending) -> None:

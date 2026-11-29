@@ -11,7 +11,7 @@ from streams._streams_helpers import clean, corrupt, make_stream
 
 from m17bench.config import ConfigError, default_echo, load_config, save_config
 from m17bench.protocol.address import encode_callsign
-from m17bench.protocol.lsd import VOICE_3200, Lsd
+from m17bench.protocol.lsd import VOICE_3200, Lsd, encode_meta_text
 from m17bench.protocol.packets import StreamPacket
 from m17bench.store.clips import payloads_from_stream
 from m17bench.tx import Refusal
@@ -119,6 +119,40 @@ def test_each_skip_reason(kwargs: dict, make, reason: str) -> None:
         assert rig.phases() == [("skipped", reason)] and rig.sends == []
         assert rig.events[0]["link"] == "m17-tst" and rig.events[0]["sid"] == "ac2b"
         assert rig.echo.status()["recent"][0]["reason"] == reason
+
+    run(body())
+
+
+def test_a_stream_whose_meta_text_starts_echo_is_skipped() -> None:
+    async def body() -> None:
+        rig = Rig()
+        rig.echo.update({"enabled": True})
+        rig.echo.on_stream_close("m17-tst", stream(meta=encode_meta_text("ECHO N0CALL")[0]))
+        await rig.time.advance(10)
+        assert rig.phases() == [("skipped", "ours")] and rig.sends == []
+        rig.echo.on_stream_close("m17-tst", stream(meta=encode_meta_text("ECHOES")[0]))  # not the marker
+        rig.echo.on_stream_close("m17-tst", stream(meta=encode_meta_text("hello")[0]))
+        assert rig.phases()[1:] == [("waiting", None), ("replaced", None), ("waiting", None)]
+
+    run(body())
+
+
+def test_ours_and_the_allow_list_are_checked_again_when_the_echo_fires() -> None:
+    async def body() -> None:
+        rig = Rig(delay_s=2.0)
+        rig.echo.update({"enabled": True})
+        rig.echo.on_stream_close("m17-tst", stream())
+        rig.ours = True  # our own send was recorded after the copy closed
+        await rig.time.advance(2.1)
+        assert rig.phases() == [("waiting", None), ("skipped", "ours")] and rig.sends == []
+        assert rig.echo.status()["state"] == "idle"
+
+        rig = Rig(delay_s=2.0)
+        rig.echo.update({"enabled": True, "sources": ["N0CALL"]})
+        rig.echo.on_stream_close("m17-tst", stream())
+        rig.echo.update({"sources": ["AB1CD"]})  # the allow-list changed while it waited
+        await rig.time.advance(2.1)
+        assert rig.phases() == [("waiting", None), ("skipped", "not_allowed")] and rig.sends == []
 
     run(body())
 

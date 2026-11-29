@@ -23,21 +23,23 @@ When a received stream closes on a link (recorded or not), echo takes the first 
 | ---- | ------- |
 | Echo is off | Nothing, no event |
 | The source is not in `sources` (empty: the operator callsign only) | `skipped`, reason `not_allowed` |
-| We sent the stream (its stream id, or its first six payloads, match a send in the last 10 minutes) | `skipped`, reason `ours` |
+| We sent the stream (its stream id, or its first six payloads, match a send in the last 10 minutes), or its META text starts `ECHO ` (an echo made by this or another bench) | `skipped`, reason `ours` |
 | It has no voice payloads | `skipped`, reason `empty` |
 | Its payloads last longer than `max_s` | `skipped`, reason `too_long` |
 | Otherwise | It becomes the one pending echo: `waiting` |
 
 There is only one pending echo. A newer stream that passes the rules replaces it (`replaced` for the old one), and
 the pending echo's source keying up again drops it (`dropped`, reason `new_stream`), so a long over is echoed once,
-after its end. `delay_s` after the close the bench sends the stream's payloads (missing frames left out) on
+after its end. When the delay is up the `ours` and `not_allowed` rules are checked again (a send of ours may have
+been recorded since the close, or `sources` may have changed), and a stream that now fails is `skipped`. `delay_s` after the close the bench sends the stream's payloads (missing frames left out) on
 `target`, or on the link the stream came from: `replaying` with the `send` id, then `sent`, `refused` (reason: the
 guard's code, such as `disarmed`, `module_busy` or `too_soon`), `stopped` or `failed` when the send ends. A send the
 guard refuses at once is `refused` straight away.
 
 The replay's SRC is the operator callsign and its DST the link's reflector module, as for any send. With `meta`
 `text` it carries the META text `ECHO <original source>`; with `keep` it carries the original stream's first META
-field unchanged, for byte-exact LSD checks.
+field unchanged, for byte-exact LSD checks. Because `keep` copies the original META, a `keep` echo carries no
+`ECHO ` marker: two benches echoing the same module in `keep` mode can still echo each other once more.
 
 ## Settings
 
