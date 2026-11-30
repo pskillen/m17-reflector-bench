@@ -69,6 +69,9 @@ PUBLIC_ROUTES = tuple(
         ("GET", r"/api/recordings/[^/]+/(report|frames)", "web"),
         ("GET", r"/api/recordings/[^/]+/files/[^/]+", "web"),
         ("POST", r"/api/recordings/prune", "web"),
+        ("GET POST", r"/api/clips", "web"),  # storing or hearing a clip sends nothing
+        ("POST", r"/api/clips/from-recording", "web"),
+        ("GET", r"/api/clips/[^/]+/preview\.wav", "web"),
         ("POST", r"/api/token/rotate", "web"),
         ("GET", r"/api/pair", "web"),
         ("GET", r"/api/pair\.svg", "web"),

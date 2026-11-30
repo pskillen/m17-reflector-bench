@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import re
+import tempfile
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from io import BytesIO
@@ -20,11 +21,14 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from m17bench import tls as bench_tls
+from m17bench.codec.base import FRAME_BYTES, CodecError, Encoder
+from m17bench.codec.wavio import wav_bytes
 from m17bench.daemon import EVENT_TYPES, Daemon, DaemonError, Subscription
 from m17bench.secret import SecretError, TokenSource, rotate_token
 from m17bench.server.auth import AuthMiddleware, public_refusal
 from m17bench.server.runtime import pairing_url, public_pairing_url
 from m17bench.server.static import create_router, import_map_hash, web_dir
+from m17bench.store.clips import MAX_UPLOAD, Clip, ClipError, ClipStore
 from m17bench.store.paths import PathError, inside
 from m17bench.store.recordings import frame_detail
 from m17bench.tx.guard import Refusal
@@ -41,6 +45,7 @@ FILE_TYPES = {
     ".c2": "application/octet-stream",
 }
 _FILE_NAME_RE = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}")
+CLIP_SUFFIXES = (".wav", ".c2", ".bin")
 
 
 # -- models -------------------------------------------------------------------------------------------------------
@@ -299,6 +304,31 @@ class FramesOut(BaseModel):
     lsd: list[LsdOut] = Field(description="the first LSD and every change")
 
 
+class ClipOut(BaseModel):
+    """A clip card (docs/features/clips/README.md); every field is passed through."""
+
+    model_config = ConfigDict(extra="allow")
+
+    id: str
+    name: str
+    kind: str = Field(description="wav | c2 | payload | recording | builtin")
+    source: str
+    frames: int
+    duration_s: float
+    added_utc: str | None = None
+
+
+class ClipList(BaseModel):
+    clips: list[ClipOut] = Field(description="the built-ins first, then stored clips, newest first")
+
+
+class FromRecordingIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    recording: str
+    gaps: str = Field("skip", description="skip | silence: what a missing frame becomes")
+
+
 class PairOut(BaseModel):
     url: str
 
@@ -362,6 +392,15 @@ def _folder(daemon: Daemon, rec_id: str) -> Path:
         return daemon.store.path_of(rec_id)
     except KeyError:
         raise DaemonError("no such recording", 404) from None
+
+
+def _upload_name(name: str) -> str:
+    """A safe file name for an upload, keeping its stem (the clip's name) and suffix. Raises ``DaemonError`` (400)."""
+    base = re.sub(r"[^A-Za-z0-9._ -]+", "_", Path(name.replace("\\", "/")).name).strip(" .")[:120]
+    suffix = Path(base).suffix.lower()
+    if suffix not in CLIP_SUFFIXES or not Path(base).stem:
+        raise DaemonError(f"{name or 'the file'}: expected a .wav, .c2 or .bin file", 400)
+    return base
 
 
 def _sse(event: dict) -> str:
@@ -577,6 +616,81 @@ def create_app(
         if _no_transmit(request) and not (set(changes) == {"enabled"} and changes["enabled"] is False):
             return public_refusal("public_transmit")
         return await daemon.update_echo(changes)
+
+    # -- clips ----------------------------------------------------------------------------------------------------
+    # Storing or hearing a clip sends nothing: these are all ``web`` routes on the public URL.
+
+    def _clips() -> ClipStore:
+        return ClipStore(daemon.data_dir)
+
+    def _store_upload(data: bytes, name: str) -> Clip:
+        encoder = next((d for d in daemon.decoders if isinstance(d, Encoder)), None)
+        with tempfile.TemporaryDirectory(prefix=".upload-", dir=daemon.data_dir) as folder:
+            path = Path(folder) / name
+            path.write_bytes(data)
+            return _clips().add_file(path, encoder=encoder)
+
+    @app.get("/api/clips", response_model=ClipList, responses=ERRORS)
+    async def list_clips() -> dict:
+        return {"clips": await asyncio.to_thread(_clips().list)}
+
+    @app.post(
+        "/api/clips",
+        response_model=ClipOut,
+        status_code=201,
+        responses={**ERRORS, 413: {"model": ApiError}},
+        openapi_extra={"requestBody": {"content": {"application/octet-stream": {}}, "required": True}},
+    )
+    async def upload_clip(request: Request, name: str = Query(description="the file's name: .wav, .c2 or .bin")) -> Any:
+        """The raw file as the body. A WAV is encoded with the first encoder found."""
+        file_name = _upload_name(name)
+        too_big = _error(f"{file_name}: over the {MAX_UPLOAD // (1024 * 1024)} MB limit", 413)
+        try:
+            if int(request.headers.get("content-length") or 0) > MAX_UPLOAD:
+                return too_big
+        except ValueError:
+            raise DaemonError("the Content-Length header is not a number", 400) from None
+        chunks, size = [], 0
+        async for chunk in request.stream():
+            size += len(chunk)
+            if size > MAX_UPLOAD:
+                return too_big
+            chunks.append(chunk)
+        if not size:
+            raise DaemonError(f"{file_name}: the file is empty", 400)
+        daemon.data_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            clip = await asyncio.to_thread(_store_upload, b"".join(chunks), file_name)
+        except ClipError as exc:
+            raise DaemonError(str(exc), 400) from None
+        return clip.card
+
+    @app.post("/api/clips/from-recording", response_model=ClipOut, status_code=201, responses=ERRORS)
+    async def clip_from_recording(body: FromRecordingIn) -> dict:
+        _folder(daemon, body.recording)
+        try:
+            clip = await asyncio.to_thread(_clips().add_recording, body.recording, daemon.store, gaps=body.gaps)
+        except ClipError as exc:
+            raise DaemonError(str(exc), 400) from None
+        return clip.card
+
+    @app.get("/api/clips/{clip}/preview.wav", responses={**ERRORS, 200: {"content": {"audio/wav": {}}}})
+    async def preview_clip(clip: str, decoder: str | None = None) -> Response:
+        """The clip decoded to 8 kHz audio by the first decoder found, or the one named."""
+        try:
+            found = await asyncio.to_thread(_clips().resolve, clip, daemon.store)
+        except ClipError as exc:
+            raise DaemonError(str(exc), 404) from None
+        decoders = [d for d in daemon.decoders if decoder is None or d.name == decoder]
+        if not decoders:
+            words = f"decoder {decoder!r} not found" if decoder else "no decoder found"
+            raise DaemonError(f"{words}: a preview needs the c2fx CLI or libcodec2 (see `m17bench decoders`)", 409)
+        frames = [half for p in found.payloads for half in (p[:FRAME_BYTES], p[FRAME_BYTES:])]
+        try:
+            pcm = await asyncio.to_thread(decoders[0].decode_frames, frames)
+        except CodecError as exc:
+            raise DaemonError(f"the {decoders[0].name} decoder failed: {exc}", 503) from None
+        return Response(wav_bytes(pcm), media_type="audio/wav", headers={"Cache-Control": "no-store"})
 
     # -- recordings -----------------------------------------------------------------------------------------------
 

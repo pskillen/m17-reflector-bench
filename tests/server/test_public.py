@@ -58,6 +58,10 @@ ROUTES = {
     ("PATCH", "/api/recordings/{rec_id}"): "web",
     ("DELETE", "/api/recordings/{rec_id}"): "web",
     ("POST", "/api/recordings/prune"): "web",
+    ("GET", "/api/clips"): "web",
+    ("POST", "/api/clips"): "web",
+    ("POST", "/api/clips/from-recording"): "web",
+    ("GET", "/api/clips/{clip}/preview.wav"): "web",
     ("POST", "/api/token/rotate"): "web",
     ("GET", "/api/pair"): "web",
     ("GET", "/api/pair.svg"): "web",
@@ -76,6 +80,7 @@ MADE_UP = {
     "{link_id}": "zz-none",
     "{rec_id}": "20260101T000000Z-none",
     "{name}": "report.json",
+    "{clip}": "builtin:tone",
     "{path:path}": "app.js",
 }
 
