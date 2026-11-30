@@ -402,6 +402,7 @@ class CompareIn(BaseModel):
     align: Literal["fn", "auto"] = Field("fn", description="pair by frame number, or find the offset first")
     include_trailers: bool = Field(False, description="append a recording's trailer frames after its last slot")
     decoders: bool = Field(False, description="also decode a with every decoder found and compare the audio")
+    payloads: bool = Field(False, description="give each frame's two payloads in hex as well")
 
 
 class CompareOut(BaseModel):
@@ -830,7 +831,7 @@ def create_app(
                 pairs_b = b.payloads(include_trailers=body.include_trailers)
             except ValueError as exc:
                 raise DaemonError(str(exc), 400) from None
-            out["frames"] = compare(pairs_a, pairs_b, align=body.align)
+            out["frames"] = compare(pairs_a, pairs_b, align=body.align, payloads=body.payloads)
         if body.decoders:
             try:
                 out["decoders"] = compare_decoders(a.codec_frames(), daemon.decoders)

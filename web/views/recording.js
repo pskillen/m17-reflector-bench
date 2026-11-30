@@ -8,6 +8,7 @@ import { api } from "../api.js";
 import { dateTime, recordingFile, seconds } from "../format.js";
 import { refusalWords } from "../refusals.js";
 import { access, links, notice, recordingEvent, tx } from "../state.js";
+import { decodersFound } from "./compare.js";
 
 const html = htm.bind(h);
 
@@ -102,9 +103,35 @@ function Header({ card, report }) {
     <p class="muted small mono rec-id">${card.id}</p>
     <p class="row">
       <a href=${"#/send?clip=" + encodeURIComponent("rec:" + card.id)} data-test="rec-send-again">Send again</a>
+      <a href=${"#/library?compare=" + encodeURIComponent(card.id)} data-test="rec-compare-with">Compare with…</a>
       <${EchoNow} card=${card} />
     </p>
   </header>`;
+}
+
+// With two decoders: how far apart their audio of this recording is (the decoder check).
+export function decoderLine(pair) {
+  if (pair.snr_db === null || pair.snr_db === undefined) return `Decoders agree exactly (${pair.a}, ${pair.b})`;
+  return `Decoders differ by ${pair.max_abs} at most (SNR ${pair.snr_db} dB)`;
+}
+
+function DecoderCheck({ id }) {
+  const two = decodersFound() >= 2;
+  const [pairs, setPairs] = useState(null);
+  useEffect(() => {
+    if (!two) return undefined;
+    let left = false;
+    api("api/compare", { method: "POST", body: { a: id, decoders: true } })
+      .then((got) => !left && setPairs(got.decoders?.pairs ?? []))
+      .catch(() => !left && setPairs([]));
+    return () => {
+      left = true;
+    };
+  }, [id, two]);
+  if (!two || !pairs?.length) return null;
+  return html`<p class="small" data-test="rec-decoders">
+    ${decoderLine(pairs[0])} · <a href=${"#/compare/" + encodeURIComponent(id)}>details</a>
+  </p>`;
 }
 
 function Player({ id, report }) {
@@ -141,6 +168,7 @@ function Player({ id, report }) {
       data-decoder=${choice}
     ></audio>
     <p class="muted small">Decoded by ${choice}${report.decoders?.[choice]?.version ? ` ${report.decoders[choice].version}` : ""}.</p>
+    <${DecoderCheck} id=${id} />
   </section>`;
 }
 

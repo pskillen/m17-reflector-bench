@@ -6,6 +6,7 @@ import { useState } from "preact/hooks";
 import { api } from "../api.js";
 import { useNow } from "../format.js";
 import { armedUntil, connected, notice, paired, status, tx, txSeen } from "../state.js";
+import { Compare } from "./compare.js";
 import { Echo } from "./echo.js";
 import { Library } from "./library.js";
 import { Live } from "./live.js";
@@ -24,6 +25,7 @@ export const SCREENS = [
   { id: "echo", label: "Echo", view: Echo },
   { id: "settings", label: "Settings", view: Settings },
   { id: "recording", label: "Recording", view: Recording, hidden: true, parent: "library" },
+  { id: "compare", label: "Compare", view: Compare, hidden: true, parent: "library" },
 ];
 
 const ON_AIR = new Set(["transmitting", "waiting_for_module"]);

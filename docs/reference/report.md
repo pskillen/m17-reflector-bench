@@ -86,7 +86,8 @@ auth and sig left out. A slot whose only copy failed its CRC is `None, None` unl
 matches the most payloads. Keys: `matched` (equal frames), `expected` (slots on either side), `first_mismatch` (slot,
 or `null`), `bit_errors` (total Hamming distance of differing frames), `offset` (`b_slot = a_slot + offset`), `whole`
 (every frame of the shorter side matches), and `frames`, one per slot with `status` `equal`, `differ` (with `bits`,
-the distance per 8-byte half), `missing_a` or `missing_b`.
+the distance per 8-byte half), `missing_a` or `missing_b`. With `payloads=True` each frame also carries `a` and `b`,
+its two payloads in hex (`null` on a missing side).
 
 The decoder check (`compare_decoders(frames, decoders)`, `m17bench compare A --decoders`, `"decoders": true` on
 `POST /api/compare`) is a separate block: `decoders` (each decoder's `name` and `version`, in preference order) and

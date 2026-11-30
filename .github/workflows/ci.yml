@@ -44,6 +44,13 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libcodec2-1.2
       - run: .venv/bin/playwright install --with-deps chromium
       - run: scripts/e2e.sh
+      - name: Keep the screenshot of every screen
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: screens
+          path: test-results/screens/
+          if-no-files-found: ignore
       - name: Keep screenshots and traces of failures
         if: failure()
         uses: actions/upload-artifact@v7

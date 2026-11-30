@@ -1,6 +1,6 @@
 # Web view
 
-**Status:** Shipped: Live, Library, Recording, Send, Echo, Settings. The page is `web/` (served by
+**Status:** Shipped: Live, Library, Recording, Compare, Send, Echo, Settings. The page is `web/` (served by
 `src/m17bench/server/static.py`), live through the read-only websocket `GET /api/ws`.
 
 The web view is the bench in a browser: which links are up, what is being received right now, and what has just been
@@ -19,8 +19,9 @@ from `m17bench pair`" in place of the screen. The page itself and its files need
 ## Screens
 
 Screens are chosen by the address's hash: `#/live` (the default; an unknown hash shows Live too), `#/library`,
-`#/recording/<id>` (reached from Library or Live, not listed itself), `#/send` (`#/send?clip=<spec>` preselects a
-clip) and `#/echo`. On a wide screen they
+`#/recording/<id>` (reached from Library or Live, not listed itself), `#/compare/<a>/<b>` and `#/compare/<a>`
+(reached from Library or Recording, not listed itself), `#/send` (`#/send?clip=<spec>` preselects a clip), `#/echo`
+and `#/settings`. On a wide screen they
 are a rail on the left; at 700 px wide or less, a bar along the bottom.
 
 **Live** shows:
@@ -41,12 +42,15 @@ source callsign, link, since a date (UTC), "has issues" (not whole), "sent by us
 ignoring case). Each row shows the time, SRC → DST, length, frames, the same badges as Live, "sent" for what the bench
 sent, and its label and tags; tapping it opens the Recording. The list re-reads itself on `recording_changed` and
 `recording_deleted`, so new recordings, label changes and deletions (here, elsewhere or by retention) show at once.
-The filters last while the page is open; nothing is kept in browser storage.
+The filters last while the page is open; nothing is kept in browser storage. Each row has a tick box: tick two
+and **Compare the two** opens Compare with the first ticked as A (a third tick drops the oldest).
 
 **Recording** (`#/recording/<id>`) shows one recording:
 
 - **Audio**: a player for the WAV of each decoder that decoded it, with a switch between them (c2fx, libcodec2), or
-  why there is none.
+  why there is none. With two decoders on the bench it also runs the
+  [decoder check](../codecs/README.md#decoder-check) on the recording: "Decoders differ by 412 at most (SNR 31.5
+  dB)", or that they agree exactly, linking to `#/compare/<id>` for the detail.
 - **Report**: "Whole", or the report's reasons (such as "1 frame missing: 10"), and the counts.
 - **Frames** (`GET api/recordings/<id>/frames`): one cell per frame slot from the first to the last, then one per
   trailer, auth or sig packet. Colour and shape give the class: green in order (a grey edge after a gap), a dashed
@@ -60,6 +64,25 @@ The filters last while the page is open; nothing is kept in browser storage.
 - **Files**: download links for the packets, the codec payload, the WAVs, the report and the card.
 - **Label**: label, tags and notes (`PATCH`), and **Delete…**, which asks once more, deletes (`DELETE`) and goes back
   to Library.
+
+**Compare with…** on a Recording opens Library with it ticked; tick one more and Compare.
+
+**Compare** (`#/compare/<a>/<b>`) puts two sides side by side through `POST api/compare` (a side is a recording id,
+`builtin:NAME` or a clip id; nothing is sent):
+
+- **Summary**: "78 of 78 frames match", or "29 of 30 frames match; first mismatch at frame 5, 0 bit errors", and the
+  offset when B was shifted.
+- **Options**: align by frame number or find the offset (`align: auto`), and include trailers; each re-asks.
+- **Frames**: two aligned strips, A above B, one column per frame: green where they are the same, red where they
+  differ (with the count of differing bits under the column), grey on the side a frame is missing from (the other
+  side's cell is faded). Tapping a column shows the frame's state and both payloads in hex with the differing digits
+  marked.
+- **Listen**: an A/B player, two `<audio>` elements on each side's audio (a recording's first WAV, a clip's decoded
+  preview) with one shown at a time; **Switch to B** (or A) moves to the other at the same position, playing on if it
+  was playing. With no WAV on a side the page says so.
+- **Decoders**: with two decoders on the bench, the decoder check of A, one line per pair.
+
+`#/compare/<a>` is the decoder check alone (it says when the bench has fewer than two decoders).
 
 **Send again** on a Recording opens Send with that recording as the clip (`rec:<id>`). **Echo now** sends it back at
 once (`POST api/sends` with `rec:<id>` and META text `ECHO <its source>`, on the link it came from while that link
@@ -193,7 +216,11 @@ request stays under `/m17/`, the cookie is `Secure` on that path, sending is off
 audio loads from under `/m17/`. The Echo and Settings screens have their own tests: an armed echo of a suffixed
 operator call reaching the fake marked `ECHO <call>`; a new link suffix relinking (the fake sees `LSTN` under the new
 link callsign) and showing on Live's card; a link added on module R and removed; and a token rotation leaving the page
-Not paired until it pairs again. Failures
+Not paired until it pairs again. Compare has its own test (two recordings ticked in Library, one missing frame 5:
+"29 of 30", a grey column 5, "missing in B"; Compare with… from a Recording on a phone; and the A/B audio loading from
+under `/m17/` and swapping at the same position). `tests/e2e/test_screens.py` opens every screen at phone and desktop
+size with fake data, checks for sideways scrolling and console errors, and saves a screenshot of each as
+`test-results/screens/<screen>-<size>.png`, which CI's `e2e` job keeps as the `screens` artifact on every run. Failures
 leave a screenshot and a Playwright trace in `test-results/`.
 
 See also: [HTTP API](../../reference/api.md#the-web-view-and-the-live-socket), [daemon](../daemon/README.md).

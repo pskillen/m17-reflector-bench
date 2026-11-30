@@ -64,6 +64,9 @@ def test_a_dropped_frame_is_missing_in_b(tmp_path: Path) -> None:
             frames = r.json()["frames"]
             assert frames["matched"] == 29 and frames["expected"] == 30 and frames["first_mismatch"] == 5
             assert frames["frames"][5] == {"slot": 5, "status": "missing_b"}
+            hexed = (await c.post("/api/compare", json={"a": a, "b": b, "payloads": True})).json()["frames"]
+            assert hexed["frames"][5]["b"] is None and len(hexed["frames"][5]["a"]) == 32
+            assert hexed["frames"][4]["a"] == hexed["frames"][4]["b"]
 
     run(body())
 

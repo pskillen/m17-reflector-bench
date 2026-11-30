@@ -1,4 +1,6 @@
-// Library: the recordings on disk, newest first, a page of 100 at a time, with filters. A row opens the Recording.
+// Library: the recordings on disk, newest first, a page of 100 at a time, with filters. A row opens the Recording; tick
+// two and Compare opens them side by side. `#/library?compare=<id>` (the Recording's "Compare with…") starts with one
+// ticked.
 import htm from "htm";
 import { signal } from "@preact/signals";
 import { h } from "preact";
@@ -15,6 +17,17 @@ const EMPTY = { src: "", link: "", since: "", issues: false, ours: false, label:
 // Kept for this page's life (not in browser storage), so coming back from a recording finds the same view.
 const filters = signal(EMPTY);
 const offset = signal(0);
+export const picked = signal([]); // up to two recording ids to compare, oldest pick first
+
+// `ids` with `id` ticked or unticked; a third tick drops the oldest.
+export function togglePick(ids, id) {
+  if (ids.includes(id)) return ids.filter((x) => x !== id);
+  return [...ids, id].slice(-2);
+}
+
+export function compareHash([a, b]) {
+  return `#/compare/${encodeURIComponent(a)}/${encodeURIComponent(b)}`;
+}
 
 export function libraryQuery(f, from) {
   const query = new URLSearchParams();
@@ -57,8 +70,31 @@ function Filters() {
   </form>`;
 }
 
+function CompareBar() {
+  const ids = picked.value;
+  if (ids.length === 0) return null;
+  return html`<div class="compare-bar panel" data-test="compare-bar">
+    ${ids.length === 1
+      ? html`<span>Tick one more to compare with <span class="mono">${ids[0]}</span>.</span>`
+      : html`<button type="button" onClick=${() => (location.hash = compareHash(ids))} data-test="library-compare">
+          Compare the two
+        </button>`}
+    <button type="button" onClick=${() => (picked.value = [])}>Clear</button>
+  </div>`;
+}
+
 function Row({ card }) {
-  return html`<li>
+  const ticked = picked.value.includes(card.id);
+  return html`<li class="pickable">
+    <label class="pick" title="Compare">
+      <input
+        type="checkbox"
+        checked=${ticked}
+        onChange=${() => (picked.value = togglePick(picked.peek(), card.id))}
+        aria-label=${`Pick ${card.id} to compare`}
+        data-test="library-pick"
+      />
+    </label>
     <a class="library-row" data-test="library-row" data-id=${card.id} href=${"#/recording/" + encodeURIComponent(card.id)}>
       <span class="time mono">${dateTime(card.started_utc)}</span>
       <span class="who mono">${card.src} → ${card.dst}</span>
@@ -74,7 +110,11 @@ function Row({ card }) {
   </li>`;
 }
 
-export function Library() {
+export function Library({ query: route } = {}) {
+  const start = route?.get?.("compare");
+  useEffect(() => {
+    if (start) picked.value = [start];
+  }, [start]);
   const query = libraryQuery(filters.value, offset.value);
   const changed = recordingEvent.value;
   const [listing, setListing] = useState(null);
@@ -105,6 +145,7 @@ export function Library() {
   const total = listing?.total ?? 0;
   return html`<div class="library">
     <${Filters} />
+    <${CompareBar} />
     ${error && html`<p class="error">Could not read the recordings: ${error}</p>`}
     ${listing === null && !error && html`<p class="muted">Loading…</p>`}
     ${listing !== null &&
