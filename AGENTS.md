@@ -36,10 +36,11 @@ Not every directory exists yet; each arrives with the step that needs it.
 5. **Heavy jobs through `jobq`** where it is installed (`uv sync`, pytest, `scripts/check.sh`).
 6. **Base-path-safe URLs in the web view.** The bench may be published under a path
    ([public URL](docs/features/public-access/README.md)): pages, assets, `fetch`, `EventSource` and websockets use
-   relative URLs, never ones starting with `/`.
-7. **Nothing new transmits from the public URL.** A new write route is refused there until it is listed in
-   `server/auth.py` on purpose; list it only if it cannot lead to a transmission. A websocket that takes commands must
-   check `m17bench_restricted` itself.
+   relative URLs, never ones starting with `/`. Browser storage keys and cookie names start with `m17bench`.
+7. **The public URL is the web view's.** A route is reachable there only when it is in `PUBLIC_ROUTES`
+   (`server/auth.py`) and classified in `tests/server/test_public.py`; routes that can arm or send are kind `transmit`
+   (off unless `http.public_allow_transmit`). The agent token works on loopback and the LAN only. A websocket that
+   takes commands must apply the same rules itself.
 
 ## Working
 

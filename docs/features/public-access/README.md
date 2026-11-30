@@ -1,14 +1,15 @@
 # Public URL behind a reverse proxy
 
-**Status:** shipped, opt-in and off by default: `http.public_url` lets the daemon answer to one published HTTPS URL.
-Arming and sending are refused from there. There is no web view yet, so through that URL there is only the API.
+**Status:** shipped, off by default; the web view's public address behind Cloudflare Access and a reverse proxy;
+arming and sending from it only with `http.public_allow_transmit`.
 
 The rule stays: keep the bench off the internet. This is the one exception, for an owner who already publishes local
 tools behind a login: **Cloudflare Access**, then `cloudflared`, then a reverse proxy (nginx) on the same computer.
 The bench cannot check that Access is there. Without a login in front, do not set it up.
 
 The daemon still listens only on loopback or a private address ([LAN access](../lan-access/README.md)); the proxy is
-what reaches it. The [token](../lan-access/README.md#the-token-and-pairing) is still required on every request.
+what reaches it. Through the public URL only a paired browser gets in (the `m17bench` cookie); the agent token
+(`Authorization: Bearer`) works on loopback and the LAN only.
 
 ## Config
 
@@ -44,27 +45,46 @@ location /m17/ {
 
 ## What changes on the public URL
 
-- `Host` is the public name (with `:443` or none, when the URL names no port).
-- The pairing redirect, and any redirect the API makes, goes to the public URL, base path included.
-- The `mb` cookie is `Secure` and scoped to the base path (`Path=/m17`).
-- A cookie-paired write or websocket must carry the public URL's own `Origin` (`https://tools.example.net`).
-- The pairing links (`m17bench pair`, `GET /api/pair` and `/api/pair.svg`, the line `serve` prints) are the public
-  URL's, whoever asks. `m17bench pair --local` gives the listen address's link.
+A request is **public** when its `Host` is the public name (with `:443` or none, when the URL names no port), or when
+a public URL is set and the request carries any proxy header (`Forwarded`, `X-Forwarded-For`, `-Host` or `-Proto`,
+`X-Real-IP`, `Cf-Connecting-IP`, `Cf-Ray`). The second test covers a proxy that forgets to set `Host`, whose requests
+would otherwise look local. A proxy that sets neither cannot be told from a local script. Without `http.public_url`,
+proxy headers change nothing.
 
-## No transmitting from the public URL
+Every public request:
 
-Unless `http.public_allow_transmit` is `true`, a request is **restricted** when its `Host` is the public name, or when
-it carries a proxy's header (`Forwarded`, `X-Forwarded-For`, `-Host` or `-Proto`, `X-Real-IP`, `Cf-Connecting-IP`,
-`Cf-Ray`). The second test covers a proxy that forgets to set `Host`, whose requests would otherwise look local. A
-proxy that sets neither cannot be told from a local script.
+- **Pairs only at the base.** The pairing link is `https://tools.example.net/m17/?t=<token>`, which reaches the bench as
+  `GET /?t=...`. It sets the `m17bench` cookie (HttpOnly, SameSite=Strict, `Secure`, `Path=/m17/`) and refreshes to
+  `https://tools.example.net/m17/`. `?t=` on any other path is 403 `public_route`.
+- **Uses the cookie only.** Any `Authorization` header is 403
+  `{"error": "the agent token works on loopback and the LAN only, not through the public URL", "refusal": "public_bearer"}`,
+  even with the right token. Without the cookie it is 401 `Not paired`.
+- **Carries the public `Origin`** (`https://tools.example.net`) on every write, every websocket and `GET /api/events`,
+  or 403 `Origin must match Host`.
+- **Reaches only the web view's routes**, listed in `PUBLIC_ROUTES` (`server/auth.py`), each of kind `web` or
+  `transmit`. Anything else, reads included (`GET /api/openapi.json`, a trailing slash, `HEAD`), is 403
+  `{"error": "not available through the public URL", "refusal": "public_route"}`.
+- Gets redirects the API makes on the public URL, base path included.
 
-A restricted request can read everything and:
+The pairing links (`m17bench pair`, `GET /api/pair` and `/api/pair.svg`, the line `serve` prints) are the public URL's,
+whoever asks. `m17bench pair --local` gives the listen address's link.
 
-| Allowed | Refused (403, `"refusal": "public_host"`) |
-| ------- | ------------------------------------------ |
-| `POST /api/tx/disarm`, `/api/tx/stop`; `PUT /api/echo` with exactly `{"enabled": false}` | `POST /api/tx/arm`, `POST /api/sends`, any other `PUT /api/echo` (turning echo on, or changing what it would replay) |
-| Capture on and off; labelling, deleting and pruning recordings; `POST /api/token/rotate` | Any write route not listed here, so a new route is refused until it is added on purpose |
-| Adding, changing, removing, starting and stopping links while disarmed | While armed or sending: adding, changing or starting a link (stopping and removing still work) |
+## Arming and sending from the public URL
+
+Off unless `http.public_allow_transmit` is `true`. Then a public request is refused with 403
+`{"error": "arming and sending are off for the public URL (http.public_allow_transmit)", "refusal": "public_transmit"}`
+for:
+
+| Kind | Routes |
+| ---- | ------ |
+| `transmit` | `POST /api/tx/arm`, `POST /api/sends` |
+| `web`, checked by the route | `PUT /api/echo` with anything but exactly `{"enabled": false}` (turning echo on, or changing what it would replay); while armed or sending, adding, changing or starting a link, or turning capture on for an enabled link that is down (stopping and removing still work) |
+
+Everything else of kind `web` stays open: status, links, capture, recordings, pairing, the CA download, the event
+stream, `POST /api/tx/disarm` and `/api/tx/stop`, turning echo off, and `POST /api/token/rotate`.
+
+`GET /api/status` answers `"access": {"public": bool, "transmit": bool}` for the asking request; `transmit` is false
+only for a public request without `public_allow_transmit`. The web view greys out Arm and Send from it.
 
 Arming on the computer itself works as before, and a send or echo started there is not affected by public requests,
 except that they can stop it.
@@ -78,8 +98,8 @@ except that they can stop it.
 - The pairing link carries the token in its query, so the proxy's and Cloudflare's request logs may record it. Rotate
   it (`m17bench token --rotate`) if those logs are not yours alone.
 
-## The web view (not built yet)
+## The web view
 
-It must work under any base path: relative URLs only (`api/status`, `assets/app.js`, never `/api/status`) for pages,
-assets, `fetch`, `EventSource` and websockets, with the websocket address derived from the page's own. A websocket that
-takes commands must apply the same restriction: today's check covers HTTP writes only.
+Arrives in the next step. It must work under any base path: relative URLs only (`api/status`, `assets/app.js`, never
+`/api/status`) for pages, assets, `fetch`, `EventSource` and websockets, with the websocket address derived from the
+page's own.

@@ -12,18 +12,27 @@ Every request is checked in this order:
    the listening port or no port; otherwise 400
    `Invalid Host`. This stops DNS-rebinding pages. With `http.public_url` set, its host name is accepted too (with
    `:443` or no port when the URL names none).
-2. **Pairing.** `GET <any path>?t=<token>` with the right token answers a small page that sets the `mb` cookie
+2. **Pairing.** `GET <any path>?t=<token>` with the right token answers a small page that sets the `m17bench` cookie
    (HttpOnly, SameSite=Strict, an HMAC of the token, never the token itself) and redirects to the same path without
    `t`. A wrong token is 401.
 3. **Bearer.** `Authorization: Bearer <token>` is accepted for scripts; the token is the one line in `<data>/secret`.
-4. **Cookie.** Otherwise the `mb` cookie must match, or 401 `Not paired`. With the cookie, every write (`POST`, `PUT`,
+4. **Cookie.** Otherwise the `m17bench` cookie must match, or 401 `Not paired`. With the cookie, every write (`POST`, `PUT`,
    `PATCH`, `DELETE`) and every WebSocket must carry an `Origin` equal to `http://<Host>` or `https://<Host>`, or 403.
 
-On the [public URL](../features/public-access/README.md) the redirect goes there (base path included), the cookie is
-`Secure` with the base path as its `Path`, and the `Origin` must be the public URL's own. Unless
-`http.public_allow_transmit`, a request from there (or carrying a proxy's headers) that would arm or send is 403
-`{"error": "refused: ...", "refusal": "public_host"}`, after the token check, as is any write route not
-[listed as allowed](../features/public-access/README.md#no-transmitting-from-the-public-url).
+A request through the [public URL](../features/public-access/README.md) (its Host is the public name, or a public URL
+is set and it carries a proxy header) is the web view's, with these differences:
+
+- Pairing works only on `GET /?t=...`; elsewhere `?t=` is 403 `public_route`. The redirect goes to the public URL
+  (base path included) and the cookie is `Secure` with the base path as its `Path` (`/m17/`).
+- Any `Authorization` header is 403 `"refusal": "public_bearer"`: the agent token works on loopback and the LAN only.
+- The `Origin` must be the public URL's own on writes, WebSockets and `GET /api/events`.
+- Only the routes in `PUBLIC_ROUTES` (`server/auth.py`) are served; anything else is 403
+  `{"error": "not available through the public URL", "refusal": "public_route"}`.
+- Unless `http.public_allow_transmit`, arming and sending (and the echo and link changes that could lead to a send) are
+  403 `{"error": "arming and sending are off for the public URL (http.public_allow_transmit)",
+  "refusal": "public_transmit"}`.
+
+These refusals come after the cookie check, so an unpaired request still gets 401.
 
 CORS preflights are refused (403). Every response carries `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`,
 `X-Content-Type-Options: nosniff` and a `default-src 'self'` Content-Security-Policy. An unreadable secret answers 503.
@@ -46,7 +55,7 @@ unexpected failure is 500 `internal error` with the detail only in the daemon's 
 
 | Route | Does |
 | ----- | ---- |
-| `GET /api/status` | `version`, `operator_callsign`, `started_utc`, `links` (as below), `decoders` (`name`, `found`, `version`, `path`, `why_not`), `recordings` (count), `tx` (the tx state, below), `echo` (the echo state, below) |
+| `GET /api/status` | `version`, `operator_callsign`, `started_utc`, `links` (as below), `decoders` (`name`, `found`, `version`, `path`, `why_not`), `recordings` (count), `tx` (the tx state, below), `echo` (the echo state, below), `access` (`{"public", "transmit"}` for the asking request: whether it came through the public URL, and whether it may arm and send) |
 | `GET /api/links` | Every configured link (below) |
 | `POST /api/links` | Add a link: `{"id"?, "kind": "client", "host", "port": 17000, "module", "capture": true, "enabled": true, "lstn_fallback": true}`. `id` defaults to `<host>-<module>` in lower case; 201 with the link. An enabled link starts at once |
 | `PUT /api/links/{id}` | Change `module`, `capture`, `enabled` or `lstn_fallback` (any other field is 400). A new module or fallback setting relinks a running link; `enabled: false` stops the link, `true` starts it |

@@ -29,7 +29,7 @@ Every request needs the token in `<data>/secret` (32 hex characters, mode 0600, 
 loopback included:
 
 - **Scripts and the CLI** send `Authorization: Bearer <token>`. `m17bench token` prints it, which also works over SSH.
-- **Browsers** pair once: the pairing link carries the token as `?t=`; opening it sets the `mb` cookie (an HMAC of the
+- **Browsers** pair once: the pairing link carries the token as `?t=`; opening it sets the `m17bench` cookie (an HMAC of the
   token, `HttpOnly`, `SameSite=Strict`, and `Secure` over HTTPS) and redirects to the same page without `t`.
   `m17bench pair` prints the link and a QR code to scan with a phone; `--json` gives `url`, `host`, `port`, `tls` and
   `token`. It uses the running daemon's address, else the one the config would give.
@@ -99,4 +99,4 @@ m17bench serve --data "$D" --lan 0.0.0.0                         # refused: ever
 
 - Until a phone trusts the CA, someone on the same Wi-Fi who can intercept the first visit could read the pairing
   link. Install the CA before pairing on a shared network.
-- Browsers send the `mb` cookie to every port on the same host, so another web service on this computer could read it.
+- Browsers send the `m17bench` cookie to every port on the same host, so another web service on this computer could read it.
