@@ -87,3 +87,8 @@ matches the most payloads. Keys: `matched` (equal frames), `expected` (slots on 
 or `null`), `bit_errors` (total Hamming distance of differing frames), `offset` (`b_slot = a_slot + offset`), `whole`
 (every frame of the shorter side matches), and `frames`, one per slot with `status` `equal`, `differ` (with `bits`,
 the distance per 8-byte half), `missing_a` or `missing_b`.
+
+The decoder check (`compare_decoders(frames, decoders)`, `m17bench compare A --decoders`, `"decoders": true` on
+`POST /api/compare`) is a separate block: `decoders` (each decoder's `name` and `version`, in preference order) and
+`pairs`, one per two decoders, with `a`, `b` (the decoder names), `samples`, `max_abs`, `rms` and `snr_db` (`null` when
+the two decodes are identical). See [the decoder check](../features/codecs/README.md#decoder-check).
