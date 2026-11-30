@@ -1,6 +1,7 @@
 # Delayed echo
 
-**Status:** shipped: `m17bench echo on|off|set` and `PUT /api/echo` drive the daemon's echo controller
+**Status:** shipped: `m17bench echo on|off|set`, `PUT /api/echo` and the web view's
+[Echo screen](../web/README.md#screens) drive the daemon's echo controller
 (`src/m17bench/tx/echo.py`); its state is the `echo` block of `GET /api/status` and every step is an `echo` event.
 Before using it on air, read [on the air](../../guide/on-air.md).
 
@@ -82,5 +83,4 @@ with `origin` `echo`.
 
 ## Not yet
 
-A live (overlapping) delay, `*` sources and echo on the reflector listener, and the Echo screen in the web view come
-in a later release.
+A live (overlapping) delay, and `*` sources and echo on the reflector listener, come in a later release.

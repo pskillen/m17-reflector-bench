@@ -26,6 +26,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future
+from dataclasses import replace
 from pathlib import Path
 
 import httpx
@@ -34,10 +35,11 @@ import uvicorn
 from e2e._proxy import PREFIX, PUBLIC_HOST, PrefixShim, self_signed
 from loopback.fake_reflector import FakeReflector
 from server._server_helpers import write_config
-from streams._streams_helpers import packet
+from streams._streams_helpers import LSD, packet
 
 from m17bench.config import load_config, normalise_public_url
 from m17bench.daemon import Daemon
+from m17bench.protocol.address import encode_callsign
 from m17bench.secret import TokenSource
 from m17bench.server.app import create_app
 from m17bench.store import RecordingStore
@@ -61,11 +63,12 @@ def until(predicate: Callable[[], object], timeout: float = 10.0) -> None:
         time.sleep(0.02)
 
 
-def stream_datagrams(sid: int, frames: int, drop: tuple[int, ...] = ()) -> list[bytes]:
-    """``frames`` stream frames from N0CALL (the last with the end bit), then a 0x8000 trailer; the frame numbers in
+def stream_datagrams(sid: int, frames: int, drop: tuple[int, ...] = (), src: str = "N0CALL") -> list[bytes]:
+    """``frames`` stream frames from ``src`` (the last with the end bit), then a 0x8000 trailer; the frame numbers in
     ``drop`` are left out."""
-    out = [packet(i if i < frames - 1 else i | 0x8000, sid=sid) for i in range(frames) if i not in drop]
-    return [p.to_bytes() for p in out] + [packet(0x8000, sid=sid).to_bytes()]
+    lsd = replace(LSD, src=encode_callsign(src))
+    out = [packet(i if i < frames - 1 else i | 0x8000, sid=sid, lsd=lsd) for i in range(frames) if i not in drop]
+    return [p.to_bytes() for p in out] + [packet(0x8000, sid=sid, lsd=lsd).to_bytes()]
 
 
 def _listen() -> socket.socket:
@@ -214,12 +217,14 @@ class Bench:
 
         until(ready, timeout)
 
-    def play(self, sid: int, frames: int = 20, gap_s: float = 0.04, drop: tuple[int, ...] = ()) -> Future:
-        """Have the fake reflector send a ``frames``-frame stream from N0CALL to module T, leaving out the frame
+    def play(
+        self, sid: int, frames: int = 20, gap_s: float = 0.04, drop: tuple[int, ...] = (), src: str = "N0CALL"
+    ) -> Future:
+        """Have the fake reflector send a ``frames``-frame stream from ``src`` to module T, leaving out the frame
         numbers in ``drop``; returns at once (the future completes when the last datagram has gone)."""
         assert self.loop is not None
         return asyncio.run_coroutine_threadsafe(
-            self.fake.send_to_clients("T", stream_datagrams(sid, frames, drop), gap_s), self.loop
+            self.fake.send_to_clients("T", stream_datagrams(sid, frames, drop, src), gap_s), self.loop
         )
 
     def recording_dir(self, rec_id: str) -> Path:

@@ -343,3 +343,18 @@ button.delete { color: var(--error); border-color: var(--error); }
 .send summary { cursor: pointer; color: var(--muted); }
 .send .rows { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.3rem; }
 button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+
+/* Echo */
+.echo { display: flex; flex-direction: column; gap: 1rem; }
+.echo h2 { margin: 0 0 0.5rem; font-size: 1rem; }
+.echo .row label:not(.toggle) { display: inline-flex; flex-direction: column; gap: 0.15rem; color: var(--muted); font-size: 0.9em; }
+.echo input:not([type="checkbox"]), .echo select { max-width: 100%; }
+.echo .filters select { width: 100%; }
+.echo-disarmed { margin: 0.6rem 0; padding: 0.6rem; border: 1px dashed var(--line); border-radius: var(--radius); }
+.echo-disarmed p { margin: 0 0 0.4rem; }
+.echo-sources { margin-top: 0.8rem; display: flex; flex-direction: column; gap: 0.4rem; }
+.echo-sources p { margin: 0; }
+.echo-sources input { width: 10rem; max-width: 100%; }
+.chips { display: flex; flex-wrap: wrap; gap: 0.3rem; }
+.chip-x { border: 0; background: none; padding: 0 0 0 0.2rem; font-size: 1rem; line-height: 1; }
+.echo .rows { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.3rem; }

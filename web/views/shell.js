@@ -6,6 +6,7 @@ import { useState } from "preact/hooks";
 import { api } from "../api.js";
 import { useNow } from "../format.js";
 import { armedUntil, connected, notice, paired, status, tx, txSeen } from "../state.js";
+import { Echo } from "./echo.js";
 import { Library } from "./library.js";
 import { Live } from "./live.js";
 import { Recording } from "./recording.js";
@@ -19,6 +20,7 @@ export const SCREENS = [
   { id: "live", label: "Live", view: Live },
   { id: "library", label: "Library", view: Library },
   { id: "send", label: "Send", view: Send },
+  { id: "echo", label: "Echo", view: Echo },
   { id: "recording", label: "Recording", view: Recording, hidden: true, parent: "library" },
 ];
 

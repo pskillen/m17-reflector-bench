@@ -26,6 +26,45 @@ export const txSeen = signal(null);
 export const lastSend = signal(null);
 // Browser-clock milliseconds when arming ends (from remaining_s, so a skewed phone clock still agrees).
 export const armedUntil = signal(null);
+// status.echo, kept current by echo events; a pending echo also carries `dueAt` (browser ms, from due_in_s).
+export const echo = signal(null);
+
+const ECHO_RECENT = 10;
+const ECHO_ENDS = new Set(["sent", "refused", "stopped", "failed"]);
+
+export function setEcho(next) {
+  if (!next) {
+    echo.value = null;
+    return;
+  }
+  const pending = next.pending ? { ...next.pending, dueAt: Date.now() + (next.pending.due_in_s ?? 0) * 1000 } : null;
+  echo.value = { ...next, pending };
+}
+
+// One `echo` event: `waiting` and `replaying` move the state, the other phases are outcomes for the recent list.
+function echoEvent(event) {
+  const now = echo.peek();
+  if (!now) return;
+  const { type, ...row } = event;
+  const where = (p) => p && p.sid === row.sid && p.link === row.link;
+  let { state, pending, recent } = now;
+  if (row.phase === "waiting") {
+    state = "waiting";
+    const due = row.delay_s ?? 0;
+    pending = { link: row.link, src: row.src, sid: row.sid, due_in_s: due, dueAt: Date.now() + due * 1000 };
+  } else if (row.phase === "replaying") {
+    state = "replaying";
+    pending = null;
+  } else {
+    if (ECHO_ENDS.has(row.phase) && state === "replaying") state = "idle";
+    if (where(pending) && row.phase !== "replaced") {
+      pending = null;
+      if (state === "waiting") state = "idle";
+    }
+    recent = [row, ...(recent ?? [])].slice(0, ECHO_RECENT);
+  }
+  echo.value = { ...now, state, pending, recent };
+}
 
 function setTx(next) {
   const now = Date.now();
@@ -47,6 +86,7 @@ export function applyStatus(next) {
     links.value = next.links ?? [];
     if (next.access) access.value = next.access;
     setTx(next.tx ?? null);
+    if (next.echo) setEcho(next.echo);
     const before = active.peek();
     const open = {};
     for (const link of next.links ?? []) {
@@ -117,6 +157,9 @@ export function applyEvent(event) {
         if (last?.send === event.send) lastSend.value = { ...last, finished: event };
         break;
       }
+      case "echo":
+        echoEvent(event);
+        break;
       case "tx_state": {
         const { type, utc, ...state } = event;
         setTx(state);

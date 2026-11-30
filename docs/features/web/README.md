@@ -1,6 +1,6 @@
 # Web view
 
-**Status:** shipped in part: the shell, Live, Library, Recording and Send screens; more screens follow. The page is `web/` (served by
+**Status:** shipped in part: the shell, Live, Library, Recording, Send and Echo screens; Settings follows. The page is `web/` (served by
 `src/m17bench/server/static.py`), live through the read-only websocket `GET /api/ws`.
 
 The web view is the bench in a browser: which links are up, what is being received right now, and what has just been
@@ -19,8 +19,8 @@ from `m17bench pair`" in place of the screen. The page itself and its files need
 ## Screens
 
 Screens are chosen by the address's hash: `#/live` (the default; an unknown hash shows Live too), `#/library`,
-`#/recording/<id>` (reached from Library or Live, not listed itself) and `#/send` (`#/send?clip=<spec>` preselects a
-clip). On a wide screen they
+`#/recording/<id>` (reached from Library or Live, not listed itself), `#/send` (`#/send?clip=<spec>` preselects a
+clip) and `#/echo`. On a wide screen they
 are a rail on the left; at 700 px wide or less, a bar along the bottom.
 
 **Live** shows:
@@ -61,7 +61,9 @@ The filters last while the page is open; nothing is kept in browser storage.
 - **Label**: label, tags and notes (`PATCH`), and **Delete…**, which asks once more, deletes (`DELETE`) and goes back
   to Library.
 
-**Send again** on a Recording opens Send with that recording as the clip (`rec:<id>`).
+**Send again** on a Recording opens Send with that recording as the clip (`rec:<id>`). **Echo now** sends it back at
+once (`POST api/sends` with `rec:<id>` and META text `ECHO <its source>`, on the link it came from while that link
+exists), through the guard like any send; a refusal shows in the same words as on Send.
 
 **Send** puts a clip on the air through the same [transmit guard](../transmit/README.md) as `m17bench send`; the page
 only calls `POST api/tx/arm` and `POST api/sends`, and the guard decides.
@@ -89,6 +91,25 @@ only calls `POST api/tx/arm` and `POST api/sends`, and the guard decides.
 From the [public URL](../public-access/README.md) without `http.public_allow_transmit`, Arm and Send are disabled
 and the page says "Sending from the public URL is off (http.public_allow_transmit)."; choosing, uploading and
 previewing clips still work, and Disarm and Stop always do.
+
+**Echo** drives the [delayed echo](../echo/README.md); every change is one `PUT api/echo`, and a refused change
+shows its words next to the field it names.
+
+- **On / off**: the switch. Echo is off whenever the daemon starts. With sending disarmed the screen says "Echo
+  replies only while sending is armed" and shows the same Arm block as Send (exported from `web/views/send.js` as
+  `ArmControl`); once armed it shows the minutes left and Disarm.
+- **Now**: idle; waiting, with the source, the link and a countdown to the replay (from `pending.due_in_s`, then
+  the `waiting` event's `delay_s`); or replaying.
+- **Settings**: delay (0.5-60 s); the longest stream to echo (at most `tx.max_stream_s`); the link to replay on, or
+  "the link it came from"; META, `text` (replays marked `ECHO <call>`) or `keep` (the original META, byte for byte);
+  and the callsigns to answer as chips (empty: you, the operator callsign). A call without a suffix also answers its
+  suffixed forms.
+- **Recent**: the last ten outcomes from `status.echo.recent` and the `echo` events: time, source, what happened, and
+  why in words: "not on the list" (`not_allowed`), "our own stream" (`ours`), "no voice in it", "longer than the
+  longest to echo", "the same call keyed up again", "echo was turned off", or for `refused` the guard's sentence.
+
+From the public URL without `http.public_allow_transmit` the switch only turns echo off, and the settings are
+read-only.
 
 Recordings can hold other people's callsigns and voices: the page offers no sharing link and keeps nothing about a
 recording in browser storage; its files are served `Cache-Control: no-store`.

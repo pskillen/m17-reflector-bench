@@ -197,6 +197,58 @@ function Progress({ limits }) {
   </section>`;
 }
 
+// POST api/tx/arm: `minutes` ("" for the default) and `publicOk` (hosts acknowledged as outside the LAN, or null).
+// Throws the ApiError (with `refusal`) the guard answers.
+export async function armSending({ minutes = "", publicOk = null } = {}) {
+  const body = {};
+  if (minutes !== "") body.minutes = Number(minutes);
+  if (publicOk?.length) body.public_ok = publicOk;
+  return api("api/tx/arm", { method: "POST", body });
+}
+
+// The arm block, shared by Send and Echo: "Armed: n min left" and Disarm, or Minutes and Arm. `minutes` and
+// `setMinutes` are optional (the block keeps its own otherwise); `publicOk` goes with the arm; `onRefuse(failure)`
+// hears a refusal, `onArmed()` a success. `prefix` names the data-test attributes (`<prefix>-arm`, `<prefix>-disarm`).
+export function ArmControl({
+  prefix = "send",
+  minutes: givenMinutes,
+  setMinutes: setGivenMinutes,
+  publicOk = null,
+  onRefuse = () => {},
+  onArmed = () => {},
+}) {
+  const [ownMinutes, setOwnMinutes] = useState("");
+  const minutes = givenMinutes ?? ownMinutes;
+  const setMinutes = setGivenMinutes ?? setOwnMinutes;
+  const [busy, setBusy] = useState(false);
+  const now = useNow(1000);
+  const state = tx.value;
+  const limits = state?.limits ?? {};
+  const armed = Boolean(state?.armed);
+  const left = armed ? Math.max(0, Math.ceil(((armedUntil.value ?? now) - now) / 60000)) : 0;
+
+  async function arm() {
+    setBusy(true);
+    try {
+      await armSending({ minutes, publicOk });
+      onArmed();
+    } catch (failure) {
+      onRefuse(failure);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return armed
+    ? html`<span><strong>Armed</strong>: ${left} min left</span>
+        <button type="button" onClick=${() => act("api/tx/disarm", "Could not disarm")} data-test=${prefix + "-disarm"}>Disarm</button>`
+    : html`<label
+          >Minutes
+          <input type="number" min="1" max="240" value=${minutes} placeholder=${String(limits.arm_minutes ?? "")} onInput=${(event) => setMinutes(event.currentTarget.value)} />
+        </label>
+        <button type="button" onClick=${arm} disabled=${busy || !access.value.transmit} data-test=${prefix + "-arm"}>Arm</button>`;
+}
+
 function Recent() {
   const rows = tx.value?.recent ?? [];
   if (!rows.length) return null;
@@ -230,15 +282,13 @@ export function Send({ query = new URLSearchParams() }) {
   const [ack, setAck] = useState(null); // the host a public_unacknowledged refusal named, once seen
   const [acked, setAcked] = useState(false);
   const [busy, setBusy] = useState(false);
-  const now = useNow(1000);
 
   const state = tx.value;
   const limits = state?.limits ?? {};
   const canSend = access.value.transmit;
   const link = linkList.find((l) => l.id === linkId) ?? (linkList.length === 1 ? linkList[0] : null);
   const ctx = { module: link?.module, limits, host: link?.host };
-  const armed = Boolean(state?.armed);
-  const left = armed ? Math.max(0, Math.ceil(((armedUntil.value ?? now) - now) / 60000)) : 0;
+  const publicOk = acked && ack ? [ack] : null;
   const metaBytes = utf8Length(meta);
   const spacing = limits.spacing_s ?? 5;
 
@@ -248,30 +298,13 @@ export function Send({ query = new URLSearchParams() }) {
     setRefusal({ code, words: code ? refusalWords(code, ctx, failure.error) : failure.error ?? failure.message });
   }
 
-  async function arm() {
-    setBusy(true);
-    setRefusal(null);
-    try {
-      const body = {};
-      if (minutes !== "") body.minutes = Number(minutes);
-      if (acked && ack) body.public_ok = [ack];
-      await api("api/tx/arm", { method: "POST", body });
-      return true;
-    } catch (failure) {
-      refuse(failure);
-      return false;
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function send() {
     setBusy(true);
     setRefusal(null);
     try {
       if (acked && ack && !(state?.public_ok ?? []).includes(ack)) {
         // The acknowledgement goes to the guard with an arm, which saves the host to tx.public_ok.
-        if (!(await arm())) return;
+        await armSending({ minutes, publicOk });
       }
       const body = { clip, repeat: Number(repeat) || 1 };
       if (link) body.link = link.id;
@@ -336,14 +369,13 @@ export function Send({ query = new URLSearchParams() }) {
       </p>
       ${!canSend && html`<p class="error" data-test="send-public">${refusalWords("public_transmit")}</p>`}
       <div class="row">
-        ${armed
-          ? html`<span><strong>Armed</strong>: ${left} min left</span>
-              <button type="button" onClick=${() => act("api/tx/disarm", "Could not disarm")} data-test="send-disarm">Disarm</button>`
-          : html`<label
-                >Minutes
-                <input type="number" min="1" max="240" value=${minutes} placeholder=${String(limits.arm_minutes ?? "")} onInput=${(event) => setMinutes(event.currentTarget.value)} />
-              </label>
-              <button type="button" onClick=${arm} disabled=${busy || !canSend} data-test="send-arm">Arm</button>`}
+        <${ArmControl}
+          minutes=${minutes}
+          setMinutes=${setMinutes}
+          publicOk=${publicOk}
+          onRefuse=${refuse}
+          onArmed=${() => setRefusal(null)}
+        />
         <button
           type="button"
           class="primary"

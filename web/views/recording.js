@@ -6,7 +6,8 @@ import { h } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { api } from "../api.js";
 import { dateTime, recordingFile, seconds } from "../format.js";
-import { notice, recordingEvent } from "../state.js";
+import { refusalWords } from "../refusals.js";
+import { access, links, notice, recordingEvent, tx } from "../state.js";
 
 const html = htm.bind(h);
 
@@ -59,6 +60,34 @@ export function stripCells(frames) {
   return cells.concat(extra);
 }
 
+// Echo now: send this recording back at once, marked `ECHO <src>`, through the guard like any send (on the link it
+// came from when that link still exists). The guard's refusal is shown in words.
+function EchoNow({ card }) {
+  const [busy, setBusy] = useState(false);
+  const [said, setSaid] = useState(null); // {error: bool, words}
+  const link = links.value.find((l) => l.id === card.link);
+  async function go() {
+    setBusy(true);
+    setSaid(null);
+    try {
+      const body = { clip: "rec:" + card.id, meta_text: `ECHO ${card.src}` };
+      if (link) body.link = link.id;
+      const info = await api("api/sends", { method: "POST", body });
+      setSaid({ error: false, words: `Sending ${info.frames} frames as ECHO ${card.src}.` });
+    } catch (failure) {
+      const ctx = { module: link?.module, limits: tx.value?.limits ?? {}, host: link?.host };
+      const words = failure.refusal ? refusalWords(failure.refusal, ctx, failure.error) : failure.error ?? failure.message;
+      setSaid({ error: true, words });
+    } finally {
+      setBusy(false);
+    }
+  }
+  return html`<button type="button" onClick=${go} disabled=${busy || !access.value.transmit || !card.src} data-test="rec-echo-now">Echo now</button>
+    ${said &&
+    html`<span class=${said.error ? "error" : "muted"} role=${said.error ? "alert" : "status"} data-test="rec-echo-said">${said.words}
+      ${!said.error && html` <a href="#/send">Follow it on Send</a>`}</span>`}`;
+}
+
 function Header({ card, report }) {
   return html`<header class="rec-head">
     <h1 class="mono">${card.src} → ${card.dst}</h1>
@@ -71,7 +100,10 @@ function Header({ card, report }) {
       ${report.ended_by && html`<span>ended by ${report.ended_by.replace(/_/g, " ")}</span>`}
     </div>
     <p class="muted small mono rec-id">${card.id}</p>
-    <p><a href=${"#/send?clip=" + encodeURIComponent("rec:" + card.id)} data-test="rec-send-again">Send again</a></p>
+    <p class="row">
+      <a href=${"#/send?clip=" + encodeURIComponent("rec:" + card.id)} data-test="rec-send-again">Send again</a>
+      <${EchoNow} card=${card} />
+    </p>
   </header>`;
 }
 
