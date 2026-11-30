@@ -12,9 +12,11 @@ from pathlib import Path
 
 import httpx
 import pytest
-from server._server_helpers import wait_until
+from server._server_helpers import wait_until, write_config
 from server.test_sends import FAST, Bench, armed, link_is, serving
 
+from m17bench.config import load_config
+from m17bench.daemon import Daemon, DaemonError
 from m17bench.protocol.packets import Control, classify
 
 
@@ -154,5 +156,35 @@ def test_settings_cannot_change_while_armed(tmp_path: Path) -> None:
             assert (await c.get("/api/settings")).status_code == 200
             assert (await c.post("/api/tx/disarm")).status_code == 200
             assert (await put(c, {"tx": {"arm_minutes": 5}})).status_code == 200
+
+    run(body())
+
+
+def test_a_first_callsign_starts_the_links_that_could_not_link(fake_reflector, tmp_path: Path) -> None:
+    async def body() -> None:
+        fake = fake_reflector()
+        host, port = await fake.start()
+        config_path = write_config(tmp_path / "config.json", tmp_path / "data", host, port)
+        raw = json.loads(config_path.read_text(encoding="utf-8"))
+        config_path.write_text(json.dumps({**raw, "operator_callsign": None}), encoding="utf-8")
+        daemon = Daemon(load_config(config_path), config_path=config_path, decoders=[])
+        try:
+            await daemon.start()
+            [link] = daemon.links()
+            assert link["running"] is False and "operator_callsign" in link["error"]
+            assert daemon.settings()["operator_callsign"] is None
+            # A suffix alone, with no callsign yet, is saved without linking.
+            assert (await daemon.update_settings({"link_suffix": "D"}))["link_suffix"] == "D"
+            assert not fake.clients
+            await daemon.update_settings({"operator_callsign": "N0CALL"})
+            await wait_until(lambda: fake.clients)
+            assert [call for _kind, call, _module in fake.clients.values()] == ["N0CALL  D"]
+            assert daemon.links()[0]["error"] is None
+            with pytest.raises(DaemonError) as raised:
+                await daemon.update_settings({"tx": {"arm_minutes": 241}})
+            assert raised.value.status == 400
+        finally:
+            await daemon.stop()
+            await fake.stop()
 
     run(body())

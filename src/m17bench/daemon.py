@@ -761,8 +761,8 @@ class Daemon:
     async def update_settings(self, changes: dict) -> dict:
         """Change any of ``operator_callsign``, ``link_suffix``, ``capture.*`` and ``tx.arm_minutes|max_stream_s``,
         checked by the config's rules and saved. Refused (409) while sending is armed or a stream is going out. A new
-        callsign or suffix relinks every running link. An ``echo.max_s`` above a lowered ``tx.max_stream_s`` is
-        lowered to it and said in ``notes``. Returns ``settings()`` plus ``notes``; nothing changes on an error."""
+        callsign or suffix relinks every running link (and starts an enabled one that had no usable callsign). An
+        ``echo.max_s`` above a lowered ``tx.max_stream_s`` is lowered to it and said in ``notes``. Returns ``settings()`` plus ``notes``; nothing changes on an error."""
 
         def wrong(key: str, allowed: tuple[str, ...], value: object) -> dict:
             if not isinstance(value, dict):
@@ -833,10 +833,14 @@ class Daemon:
         self._save()
         if relink:
             for runtime in list(self.runtimes.values()):
+                # A running link relinks; an enabled one that could not start for want of a usable callsign starts.
+                failed = runtime.error is not None and runtime.cfg_entry.get("enabled", True)
+                if not runtime.running and not failed:
+                    continue
                 if runtime.running:
                     await runtime.stop()  # DISC
-                    with contextlib.suppress(DaemonError):
-                        await runtime.start()  # linked again under the new callsign
+                with contextlib.suppress(DaemonError):
+                    await runtime.start()  # linked under the new callsign
         return {**self.settings(), "notes": notes}
 
     async def _tx_tick_loop(self) -> None:
