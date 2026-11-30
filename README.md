@@ -39,7 +39,7 @@ Sending a test stream: set `operator_callsign`, then `uv run m17bench arm` and `
 [on the air](docs/guide/on-air.md) first.
 
 Use your own reflector or a module you know is quiet. More in the [quick start](docs/guide/quick-start.md) and the
-[CLI reference](docs/reference/cli.md).
+[CLI reference](docs/reference/cli.md). Scripts and agents: see [driving the bench from an agent](docs/guide/agents.md).
 
 ## Protocol sources
 

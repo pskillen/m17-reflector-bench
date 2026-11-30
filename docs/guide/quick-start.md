@@ -89,3 +89,8 @@ uv run m17bench pair                          # scan the QR code with the phone
 ```
 
 The phone stays paired until you run `m17bench token --rotate`. More in [LAN access](../features/lan-access/README.md).
+
+## Drive it from a script or an agent
+
+Every command takes `--json` and answers with an exit code; the daemon's HTTP API takes a Bearer token on loopback and
+the LAN. See [driving the bench from an agent](agents.md) for a worked send, receive and compare loop.
