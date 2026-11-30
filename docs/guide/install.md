@@ -2,6 +2,12 @@
 
 The bench is released on GitHub, not on PyPI. Each release carries a wheel and an sdist; it needs Python 3.12 or later.
 
+## Decisions
+
+- Releases are GitHub releases. `.github/workflows/release.yml` builds the wheel and the sdist and attaches them when
+  a bare SemVer tag (`0.1.0`, `0.2.0-rc.1`) is pushed.
+- The bench is not on PyPI yet, by choice.
+
 ## From a release
 
 Pick the release on the project's GitHub releases page and copy the wheel's link

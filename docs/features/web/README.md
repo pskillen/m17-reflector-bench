@@ -224,3 +224,11 @@ size with fake data, checks for sideways scrolling and console errors, and saves
 leave a screenshot and a Playwright trace in `test-results/`.
 
 See also: [HTTP API](../../reference/api.md#the-web-view-and-the-live-socket), [daemon](../daemon/README.md).
+
+## Known gaps
+
+- Some actions have no browser test: Prune now, link edit, start and stop, the Decoders and Access panels, the CA
+  download, Echo now, and the views that need a decoder.
+- The Compare screen marks differences per hex digit, not per bit.
+
+Tracked in [issue 6](https://github.com/pskillen/m17-reflector-bench/issues/6).

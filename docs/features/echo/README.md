@@ -88,3 +88,12 @@ with `origin` `echo`.
 ## Not yet
 
 A live (overlapping) delay, and `*` sources and echo on the reflector listener, come in a later release.
+
+## Decisions
+
+- **Echo is client-mode.** The bench, linked to a reflector module as a client, repeats a stream it heard back into
+  that module after a delay. It is off by default and off at every start.
+- **The echo first intended is a different thing.** There a hotspot links to the bench itself and hears its own
+  transmission come back; that belongs with reflector mode, tracked in
+  [issue 4](https://github.com/pskillen/m17-reflector-bench/issues/4). Whether client-mode echo stays once reflector
+  mode exists is decided there.

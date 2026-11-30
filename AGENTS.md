@@ -20,7 +20,7 @@ view. It is a Python package with a CLI and, later, a local daemon.
 | `tests/`                    | Tests; `tests/protocol/` mirrors the package                                     |
 | `docs/`                     | `docs/features/` (behaviour), `docs/reference/` (facts, formats, CLI), `docs/guide/` |
 
-Not every directory exists yet; each arrives with the step that needs it.
+How the layers fit together: [docs/reference/architecture.md](docs/reference/architecture.md). Not every directory exists yet; each arrives with the step that needs it.
 
 ## Hard rules
 
