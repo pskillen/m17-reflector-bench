@@ -61,8 +61,8 @@ Every public request:
   even with the right token. Without the cookie it is 401 `Not paired`.
 - **Carries the public `Origin`** (`https://tools.example.net`) on every write, every websocket and `GET /api/events`,
   or 403 `Origin must match Host`.
-- **Reaches only the web view's routes**, listed in `PUBLIC_ROUTES` (`server/auth.py`), each of kind `web` or
-  `transmit`. Anything else, reads included (`GET /api/openapi.json`, a trailing slash, `HEAD`), is 403
+- **Reaches only the web view's routes**, listed in `PUBLIC_ROUTES` (`server/auth.py`), each of kind `static` (the
+  page and its assets, no cookie needed), `web` or `transmit`. Anything else, reads included (`GET /api/openapi.json`, a trailing slash, `HEAD`), is 403
   `{"error": "not available through the public URL", "refusal": "public_route"}`.
 - Gets redirects the API makes on the public URL, base path included.
 
@@ -100,6 +100,14 @@ except that they can stop it.
 
 ## The web view
 
-Arrives in the next step. It must work under any base path: relative URLs only (`api/status`, `assets/app.js`, never
-`/api/status`) for pages, assets, `fetch`, `EventSource` and websockets, with the websocket address derived from the
-page's own.
+The [web view](../web/README.md) is what the public URL is for. Open the pairing link once
+(`https://tools.example.net/m17/?t=<token>`, from `m17bench pair`); from then on `https://tools.example.net/m17/` opens
+it. The page and its files (`GET /`, `GET /assets/...`, kind `static`) need no cookie: after Cloudflare Access's
+login, the browser comes back from another site, and a SameSite=Strict cookie is not sent on that first load. What the
+page then reads does need it.
+
+The page uses relative URLs only, so it works under any base path. Its live feed is the websocket `api/ws` (kind
+`web`), which carries the public `Origin` like any websocket. `GET /api/events` stays on the allow-list for scripts
+that set `Origin`, but a browser's `EventSource` sends none, so from a browser on the public URL it is refused by the
+Origin rule; the page never uses it. Arm and Send stay greyed out unless `access.transmit` is true; Stop and Disarm
+always work.

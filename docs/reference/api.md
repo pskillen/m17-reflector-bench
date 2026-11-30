@@ -16,7 +16,9 @@ Every request is checked in this order:
    (HttpOnly, SameSite=Strict, an HMAC of the token, never the token itself) and redirects to the same path without
    `t`. A wrong token is 401.
 3. **Bearer.** `Authorization: Bearer <token>` is accepted for scripts; the token is the one line in `<data>/secret`.
-4. **Cookie.** Otherwise the `m17bench` cookie must match, or 401 `Not paired`. With the cookie, every write (`POST`, `PUT`,
+4. **The page.** `GET /` and `GET /assets/...` (the [web view](#the-web-view-and-the-live-socket)) need nothing more:
+   they hold no data.
+5. **Cookie.** Otherwise the `m17bench` cookie must match, or 401 `Not paired`. With the cookie, every write (`POST`, `PUT`,
    `PATCH`, `DELETE`) and every WebSocket must carry an `Origin` equal to `http://<Host>` or `https://<Host>`, or 403.
 
 A request through the [public URL](../features/public-access/README.md) (its Host is the public name, or a public URL
@@ -26,7 +28,8 @@ is set and it carries a proxy header) is the web view's, with these differences:
   (base path included) and the cookie is `Secure` with the base path as its `Path` (`/m17/`).
 - Any `Authorization` header is 403 `"refusal": "public_bearer"`: the agent token works on loopback and the LAN only.
 - The `Origin` must be the public URL's own on writes, WebSockets and `GET /api/events`.
-- Only the routes in `PUBLIC_ROUTES` (`server/auth.py`) are served; anything else is 403
+- Only the routes in `PUBLIC_ROUTES` (`server/auth.py`) are served (the page and its assets without a cookie); anything
+  else is 403
   `{"error": "not available through the public URL", "refusal": "public_route"}`.
 - Unless `http.public_allow_transmit`, arming and sending (and the echo and link changes that could lead to a send) are
   403 `{"error": "arming and sending are off for the public URL (http.public_allow_transmit)",
@@ -35,7 +38,9 @@ is set and it carries a proxy header) is the web view's, with these differences:
 These refusals come after the cookie check, so an unpaired request still gets 401.
 
 CORS preflights are refused (403). Every response carries `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`,
-`X-Content-Type-Options: nosniff` and a `default-src 'self'` Content-Security-Policy. An unreadable secret answers 503.
+`X-Content-Type-Options: nosniff` and a `default-src 'self'` Content-Security-Policy whose `script-src` adds the
+SHA-256 of the page's inline import map (`'sha256-...'`, read from `web/index.html` once when the daemon starts). An
+unreadable secret answers 503.
 
 ```bash
 curl -H "Authorization: Bearer $(cat ~/.local/share/m17-reflector-bench/secret)" http://127.0.0.1:8770/api/status
@@ -84,7 +89,8 @@ unexpected failure is 500 `internal error` with the detail only in the daemon's 
 Cards and the recording folder are described in [recording format](recording-format.md).
 
 A **link** is its config fields (`id`, `kind`, `host`, `port`, `module`, `capture`, `enabled`, `lstn_fallback`) plus `running`,
-`state` (`idle`, `linking`, `linked`, `relinking`, `refused`, `stopped`), `status` (the live link: `mode`
+`state` (`idle`, `linking`, `linked`, `relinking`, `refused`, `stopped`), `last_packet_age_s` (seconds since anything
+came from the reflector, or `null`), `status` (the live link: `mode`
 `listen`/`conn-fallback`/`talk`, `callsign`, `designation`, `relinks`, `last_packet_mono_ns`, `refused_reason`,
 `peer_address` (the reflector's resolved address); `null` when not running), `error` (why it could not start) and `active_streams` (`stream`, `sid`, `src`, `dst`, `frames`,
 `missing`).
@@ -111,11 +117,33 @@ oldest.
 | ---- | ------ |
 | `link_status` | `link` and the link status fields above (`state`, `mode`, `host`, `port`, `module`, `callsign`, `designation`, `relinks`, `refused_reason`, ...) |
 | `stream_open` | `link`, `stream` (a key unique while open), `sid`, `src`, `dst`, `module`, `capture` |
-| `stream_progress` | `link`, `stream`, `frames`, `missing`; at most 4 a second per stream |
-| `stream_close` | `link`, `stream`, `sid`, `recorded`, `id` (only when recorded), `src`, `dst`, `frames`, `whole`, `ended_by` |
+| `stream_progress` | `link`, `stream`, `frames`, `missing`, `classes`; at most 4 a second per stream. `classes` lists the packets that arrived since the last progress, in order, as `[fn, class]` with the frame number and its [report class](report.md) (`ok`, `gap`, `repeat`, `late`, `crc_fail`, ...), each frame number a gap skipped coming first as `[fn, "missing"]`. Packets after the last progress are not repeated at close |
+| `stream_close` | `link`, `stream`, `sid`, `recorded`, `id` (only when recorded), `src`, `dst`, `frames`, `whole`, `ended_by`, `duration_s`, `counts` (`missing`, `repeats`, `conflicts`, `crc_fail`, `late` (out of order), `late_frames` (more than 60 ms late), from the report) |
 | `recording_changed` | `id`, `card`: a new recording, or a label change. A self recording of what the bench sent comes only as this, never as `stream_close` |
 | `recording_deleted` | `id` |
 | `tx_state` | The tx state above: the keys of `Guard.state()` plus `recent`; sent on every change (arm, disarm, expiry, a send starting, stopping or ending) |
 | `send_started` | `send`, `origin`, `link`, `module`, `src`, `dst`, `frames`, `duration_s`, `passes`, `clip` ([sending](../features/transmit/README.md#events)) |
 | `send_finished` | `send`, `origin`, `outcome` (`done`, `stopped`, `refused`, `failed`), `refusal`, `error`, `recordings` |
 | `echo` | `phase` (`skipped`, `waiting`, `replaced`, `dropped`, `replaying`, `sent`, `refused`, `stopped`, `failed`), `link`, `src`, `sid`, `reason` (when the phase has one), `send` (from `replaying` on), `delay_s` (on `waiting`) ([delayed echo](../features/echo/README.md#state-and-events)) |
+
+## The web view and the live socket
+
+| Route | Does |
+| ----- | ---- |
+| `GET /` | The [web view](../features/web/README.md)'s page, `Cache-Control: no-cache`. No cookie needed; `?t=` pairing works here as on any path |
+| `GET /assets/{path}` | A file under `web/` (`M17BENCH_WEB_DIR`, else the installed `m17bench/web`, else the checkout's `web/`); no cookie needed. `index.html`, a directory, a path outside `web/` or a symbolic link is 404 |
+| `GET /api/ws[?types=a,b]` | The read-only live socket, below |
+
+None of these is in the OpenAPI document. Through the public URL the page and its assets are kind `static` (no
+cookie), `/api/ws` kind `web`.
+
+`/api/ws` is a websocket. It needs the cookie (or the Bearer token, locally) and an `Origin` matching the Host (the
+public origin through the public URL), like every websocket. It sends JSON text messages:
+
+- `{"type": "hello", "status": {...}}` first: the whole `GET /api/status` answer, `access` included.
+- Then every daemon event as it happens, with the same fields as [the event stream](#events).
+- `{"type": "keepalive"}` after 15 s without an event.
+
+`?types=` filters like `GET /api/events`; an unknown type refuses the handshake (403). The socket takes no commands:
+anything the page sends is read and dropped. When the daemon stops it closes with 1001. The web view uses it instead
+of `GET /api/events` because a browser's `EventSource` sends no `Origin`, which the public URL needs.
