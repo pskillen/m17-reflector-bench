@@ -227,6 +227,13 @@ class EchoOut(BaseModel):
     recent: list[dict[str, Any]] = Field([], description="the last ten echo outcomes, newest first")
 
 
+class AccessOut(BaseModel):
+    public: bool = Field(description="the request came through the public URL")
+    transmit: bool = Field(
+        description="this request may arm and send (false only publicly without public_allow_transmit)"
+    )
+
+
 class StatusOut(BaseModel):
     version: str
     operator_callsign: str | None
@@ -236,6 +243,7 @@ class StatusOut(BaseModel):
     recordings: int
     tx: TxStateOut
     echo: EchoOut
+    access: AccessOut
 
 
 class Card(BaseModel):
@@ -418,18 +426,25 @@ def create_app(
         log.exception("unhandled error on %s %s", request.method, request.url.path)
         return _error("internal error; see the daemon's log", 500)
 
+    def _no_transmit(request: Request) -> bool:
+        """The request came through the public URL, and arming and sending are off there."""
+        return request.state.m17bench_public and not public_transmit
+
     def _links_locked(request: Request) -> bool:
-        """A restricted request at a time when a change to the links could put something on air."""
-        return request.state.m17bench_restricted and (daemon.tx_state()["armed"] or daemon.sending())
+        """A request that may not transmit, at a time when a change to the links could put something on air."""
+        return _no_transmit(request) and (daemon.tx_state()["armed"] or daemon.sending())
 
     def _locked() -> JSONResponse:
-        return public_refusal("sending is armed, and the public URL cannot add, change or start links then")
+        return public_refusal(
+            "public_transmit", "sending is armed, and the public URL cannot add, change or start links then"
+        )
 
     # -- status and links -----------------------------------------------------------------------------------------
 
     @app.get("/api/status", response_model=StatusOut, responses=ERRORS)
-    async def status() -> dict:
-        return daemon.status()
+    async def status(request: Request) -> dict:
+        public = request.state.m17bench_public
+        return {**daemon.status(), "access": {"public": public, "transmit": not _no_transmit(request)}}
 
     @app.get("/api/links", response_model=list[LinkOut], responses=ERRORS)
     async def list_links() -> list[dict]:
@@ -504,8 +519,8 @@ def create_app(
     async def change_echo(body: EchoIn, request: Request) -> Any:
         changes = body.model_dump(exclude_unset=True)
         # Turning echo off is the one change that cannot lead to a send.
-        if request.state.m17bench_restricted and not (set(changes) == {"enabled"} and changes["enabled"] is False):
-            return public_refusal()
+        if _no_transmit(request) and not (set(changes) == {"enabled"} and changes["enabled"] is False):
+            return public_refusal("public_transmit")
         return await daemon.update_echo(changes)
 
     # -- recordings -----------------------------------------------------------------------------------------------

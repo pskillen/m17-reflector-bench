@@ -95,7 +95,7 @@ def test_auth_host_origin_and_pairing(fake_reflector, tmp_path: Path) -> None:
             r = await anon.get("/api/status", headers={"Authorization": "Bearer " + "0" * 32})
             assert r.status_code == 401
             r = await anon.get("/", params={"t": bench.token})
-            assert r.status_code == 200 and "mb" in anon.cookies
+            assert r.status_code == 200 and "m17bench" in anon.cookies
             assert "samesite=strict" in r.headers["set-cookie"].lower()
             r = await anon.get("/api/status")
             assert r.status_code == 200 and r.headers["x-frame-options"] == "DENY"

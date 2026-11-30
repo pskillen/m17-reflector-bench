@@ -4,11 +4,13 @@ Origin matching Host on writes and WebSockets, and the security headers.
 Lifted from the owner's mm9pdy-sdr-workbench (``workbench/server/auth.py``, commit b0ceac0), without its import-map
 hash and plug-in CSP.
 
-``public_url`` (config ``http.public_url``) adds one more accepted Host: the name a reverse proxy publishes the bench
-under. There the pairing redirect and the app's own redirects use the public URL, the cookie is Secure and scoped to its
-path, and the only Origin accepted is its own. Unless ``public_transmit``, such a request, or any that carries a proxy's
-headers, is "restricted": of the writes only those in ``_RESTRICTED_WRITES`` get through, so a new route is refused
-until it is named there. Routes whose answer depends on the body or the transmit state check ``restricted`` themselves.
+``public_url`` (config ``http.public_url``) adds one more accepted Host: the name a reverse proxy publishes the web
+view under. A request is *public* when its Host is that name, or when a public URL is set and the request carries any
+proxy header (a proxy that forgot to set Host sends the listener's own). A public request is the web view's: cookie only
+(a Bearer token is refused there, even a valid one), ``?t=`` pairing only on ``GET /``, Origin equal to the public
+origin on writes, WebSockets and ``GET /api/events``, and only the routes in ``PUBLIC_ROUTES``. Routes of kind
+``transmit`` (arming, sending) are refused unless ``public_transmit``. Routes whose answer depends on the body or the
+transmit state check ``request.state.m17bench_public`` themselves.
 """
 
 import hmac
@@ -33,10 +35,9 @@ SECURITY_HEADERS = {
     ),
 }
 _SECURITY_NAMES = {name.lower().encode() for name in SECURITY_HEADERS}
-COOKIE = "mb"
+COOKIE = "m17bench"
 _NOT_PAIRED = "Not paired: open the pairing link from `m17bench pair`"
 _WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
-_READ_METHODS = {"GET", "HEAD", "OPTIONS"}
 _PROXY_HEADERS = (
     "forwarded",
     "x-forwarded-for",
@@ -46,28 +47,54 @@ _PROXY_HEADERS = (
     "cf-connecting-ip",
     "cf-ray",
 )
-# The writes a restricted request may make: stopping, links, capture, recordings, the token. Never arming or sending.
-_RESTRICTED_WRITES = tuple(
-    (frozenset(methods.split()), re.compile(path))
-    for methods, path in (
-        ("POST", r"/api/tx/(disarm|stop)"),
-        ("PUT", r"/api/echo"),  # the route lets only {"enabled": false} through
-        ("POST", r"/api/links"),
-        ("PUT DELETE", r"/api/links/[^/]+"),
-        ("POST", r"/api/links/[^/]+/(up|down)"),
-        ("PUT", r"/api/links/[^/]+/capture"),
-        ("POST", r"/api/recordings/prune"),
-        ("PATCH DELETE", r"/api/recordings/[^/]+"),
-        ("POST", r"/api/token/rotate"),
+# Every route a public request may reach: (methods, path, kind), the path matched in full against ``scope["path"]``.
+# Kind ``web`` is the web view's; kind ``transmit`` can arm or send and needs ``http.public_allow_transmit``. A route
+# not named here is refused publicly, so a new route stays off the public URL until it is classified (and listed in
+# ``tests/server/test_public.py``). A WebSocket is matched as ``GET``.
+PUBLIC_ROUTES = tuple(
+    (frozenset(methods.split()), re.compile(path), kind)
+    for methods, path, kind in (
+        ("GET", r"/api/status", "web"),
+        ("GET POST", r"/api/links", "web"),
+        ("PUT DELETE", r"/api/links/[^/]+", "web"),
+        ("POST", r"/api/links/[^/]+/(up|down)", "web"),
+        ("PUT", r"/api/links/[^/]+/capture", "web"),
+        ("GET", r"/api/recordings", "web"),
+        ("GET PATCH DELETE", r"/api/recordings/[^/]+", "web"),
+        ("GET", r"/api/recordings/[^/]+/report", "web"),
+        ("GET", r"/api/recordings/[^/]+/files/[^/]+", "web"),
+        ("POST", r"/api/recordings/prune", "web"),
+        ("POST", r"/api/token/rotate", "web"),
+        ("GET", r"/api/pair", "web"),
+        ("GET", r"/api/pair\.svg", "web"),
+        ("GET", r"/api/tls", "web"),
+        ("GET", r"/api/tls/ca\.(pem|crt)", "web"),
+        ("GET", r"/api/events", "web"),
+        ("POST", r"/api/tx/(disarm|stop)", "web"),
+        ("PUT", r"/api/echo", "web"),  # the route lets only {"enabled": false} through without transmit
+        ("POST", r"/api/tx/arm", "transmit"),
+        ("POST", r"/api/sends", "transmit"),
     )
 )
-PUBLIC_REFUSAL = "public_host"
+_PUBLIC_ORIGIN_GETS = {"/api/events"}  # reads that also need the public Origin
+PUBLIC_REFUSALS = {
+    "public_route": "not available through the public URL",
+    "public_transmit": "arming and sending are off for the public URL (http.public_allow_transmit)",
+    "public_bearer": "the agent token works on loopback and the LAN only, not through the public URL",
+}
 
 
-def public_refusal(
-    words: str = "arming and sending are off for requests through the public URL (http.public_allow_transmit)",
-) -> JSONResponse:
-    return JSONResponse({"error": f"refused: {words}", "refusal": PUBLIC_REFUSAL}, status_code=403)
+def public_refusal(code: str, words: str | None = None) -> JSONResponse:
+    """403 with ``"refusal": code`` (one of ``PUBLIC_REFUSALS``)."""
+    return JSONResponse({"error": words or PUBLIC_REFUSALS[code], "refusal": code}, status_code=403)
+
+
+def public_route_kind(method: str, path: str) -> str | None:
+    """The ``PUBLIC_ROUTES`` kind of a request, or None when the public URL does not serve it."""
+    for methods, pattern, kind in PUBLIC_ROUTES:
+        if method in methods and pattern.fullmatch(path):
+            return kind
+    return None
 
 
 def _matches(value: str | None, expected: str) -> bool:
@@ -99,12 +126,21 @@ class AuthMiddleware:
             parts = urlsplit(public_url)
             self.public_origin = f"https://{parts.netloc}"
             self.public_base = f"{self.public_origin}{parts.path.rstrip('/')}"
-            self.cookie_path = parts.path.rstrip("/") or "/"
+            self.cookie_path = parts.path  # normalised: always ends with "/"
             default_port = "" if parts.port else "(?::443)?"
             self.public_pattern = re.compile(re.escape(parts.netloc) + default_port, re.ASCII | re.IGNORECASE)
 
-    def _is_public(self, host: str) -> bool:
+    def _is_public_host(self, host: str) -> bool:
         return self.public_pattern is not None and self.public_pattern.fullmatch(host) is not None
+
+    def _is_public(self, request: HTTPConnection) -> bool:
+        """The public Host, or (with a public URL set) any proxy header: a proxy that forgot Host sends the listener's."""
+        if self.public_pattern is None:
+            return False
+        hosts = request.headers.getlist("host")
+        if len(hosts) == 1 and self._is_public_host(hosts[0]):
+            return True
+        return any(name in request.headers for name in _PROXY_HEADERS)
 
     def _public_location(self, location: str, host: str) -> str:
         """A redirect the app built from the request (``http://<Host>/...``) as the same place on the public URL."""
@@ -120,7 +156,7 @@ class AuthMiddleware:
 
         request = HTTPConnection(scope)
         host = request.headers.get("host", "")
-        public = self._is_public(host)
+        public = self._is_public(request)
 
         async def send_with_headers(message: Message) -> None:
             if message["type"] in ("http.response.start", "websocket.http.response.start", "websocket.accept"):
@@ -156,11 +192,12 @@ class AuthMiddleware:
     def _check(self, request: HTTPConnection) -> Response | None:
         hosts = request.headers.getlist("host")
         host = hosts[0] if len(hosts) == 1 else ""
-        public = self._is_public(host)
-        if not (public or self.host_pattern.fullmatch(host)):
+        if not (self._is_public_host(host) or self.host_pattern.fullmatch(host)):
             return JSONResponse({"error": "Invalid Host"}, status_code=400)
+        public = self._is_public(request)
+        request.state.m17bench_public = public
 
-        method = request.scope.get("method")
+        method = request.scope.get("method")  # None for a WebSocket
         if method == "OPTIONS" and "access-control-request-method" in request.headers:
             return JSONResponse({"error": "CORS preflights are not allowed"}, status_code=403)
 
@@ -170,61 +207,65 @@ class AuthMiddleware:
             return JSONResponse({"error": "Could not read the pairing secret. Check it with m17bench token."}, 503)
 
         cookie = cookie_for(token)
+        path = request.scope["path"]
         if method == "GET" and "t" in request.query_params:
+            if public and path != "/":
+                return public_refusal("public_route")
             supplied = request.query_params.getlist("t")
             if len(supplied) != 1 or not _matches(supplied[0], token):
                 return JSONResponse({"error": _NOT_PAIRED}, status_code=401)
-            raw_path = request.scope.get("raw_path")
-            path = quote_from_bytes(raw_path, safe="/%") if raw_path else quote(request.scope["path"], safe="/")
-            query = urlencode([(key, value) for key, value in request.query_params.multi_items() if key != "t"])
-            base = self.public_base if public else f"{request.scope['scheme']}://{host}"
-            location = f"{base}{path}" + (f"?{query}" if query else "")
-            destination = escape(location)
-            response = HTMLResponse(
-                '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Paired</title>'
-                f'<meta http-equiv="refresh" content="0;url={destination}"></head>'
-                f'<body><a href="{destination}">Paired. Continue</a></body></html>',
-                headers={"Cache-Control": "no-store"},
-            )
-            response.set_cookie(
-                COOKIE,
-                cookie,
-                httponly=True,
-                samesite="strict",
-                path=self.cookie_path if public else "/",
-                secure=public or request.scope["scheme"] == "https",
-            )
-            return response
-
-        # A proxy that forgot to set Host sends the listener's own, so its headers restrict a request too.
-        restricted = (
-            self.public_url is not None
-            and not self.public_transmit
-            and (public or any(name in request.headers for name in _PROXY_HEADERS))
-        )
+            return self._paired(request, host, cookie, public)
 
         authorization = request.headers.getlist("authorization")
-        if len(authorization) == 1:
+        if public:
+            if authorization:
+                return public_refusal("public_bearer")
+        elif len(authorization) == 1:
             scheme, _, credential = authorization[0].partition(" ")
             if scheme.lower() == "bearer" and _matches(credential, token):
-                return self._admit(request, token, restricted)
+                return self._admit(request, token, public)
         if not _matches(request.cookies.get(COOKIE), cookie):
             return JSONResponse({"error": _NOT_PAIRED}, status_code=401)
 
-        if method in _WRITE_METHODS or request.scope["type"] == "websocket":
+        websocket = request.scope["type"] == "websocket"
+        if method in _WRITE_METHODS or websocket or (public and method == "GET" and path in _PUBLIC_ORIGIN_GETS):
             origins = request.headers.getlist("origin")
             accepted = {self.public_origin} if public else {f"http://{host.lower()}", f"https://{host.lower()}"}
             if len(origins) != 1 or origins[0].lower() not in accepted:
                 return JSONResponse({"error": "Origin must match Host"}, status_code=403)
-        return self._admit(request, token, restricted)
+        return self._admit(request, token, public)
 
-    def _admit(self, request: HTTPConnection, token: str, restricted: bool) -> Response | None:
-        """The last check, for a request that has proved who it is."""
-        method = request.scope.get("method")  # None for a WebSocket
-        if restricted and method is not None and method not in _READ_METHODS:
-            path = request.scope["path"]
-            if not any(method in methods and pattern.fullmatch(path) for methods, pattern in _RESTRICTED_WRITES):
-                return public_refusal()
+    def _paired(self, request: HTTPConnection, host: str, cookie: str, public: bool) -> Response:
+        """The page a good ``?t=`` gets: the cookie, and a meta refresh to the same place without ``t``."""
+        raw_path = request.scope.get("raw_path")
+        path = quote_from_bytes(raw_path, safe="/%") if raw_path else quote(request.scope["path"], safe="/")
+        query = urlencode([(key, value) for key, value in request.query_params.multi_items() if key != "t"])
+        base = self.public_base if public else f"{request.scope['scheme']}://{host}"
+        location = f"{base}{path}" + (f"?{query}" if query else "")
+        destination = escape(location)
+        response = HTMLResponse(
+            '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Paired</title>'
+            f'<meta http-equiv="refresh" content="0;url={destination}"></head>'
+            f'<body><a href="{destination}">Paired. Continue</a></body></html>',
+            headers={"Cache-Control": "no-store"},
+        )
+        response.set_cookie(
+            COOKIE,
+            cookie,
+            httponly=True,
+            samesite="strict",
+            path=self.cookie_path if public else "/",
+            secure=public or request.scope["scheme"] == "https",
+        )
+        return response
+
+    def _admit(self, request: HTTPConnection, token: str, public: bool) -> Response | None:
+        """The last check, for a request that has proved who it is: a public one must be on ``PUBLIC_ROUTES``."""
+        if public:
+            kind = public_route_kind(request.scope.get("method") or "GET", request.scope["path"])
+            if kind is None:
+                return public_refusal("public_route")
+            if kind == "transmit" and not self.public_transmit:
+                return public_refusal("public_transmit")
         request.state.m17bench_token = token
-        request.state.m17bench_restricted = restricted
         return None
