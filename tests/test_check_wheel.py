@@ -55,3 +55,16 @@ def test_source_version_matches_the_package():
     from m17bench import __version__
 
     assert check_wheel.source_version() == __version__
+
+
+def test_an_rc_tag_matches_the_normalised_wheel_version(tmp_path):
+    meta = "m17_reflector_bench-1.2.3.dist-info/METADATA"
+    rc = {**GOOD, meta: GOOD[meta].replace("Version: 1.2.3", "Version: 1.2.3rc1")}
+    wheel = _wheel(tmp_path, rc)
+    assert check_wheel.check(wheel, "1.2.3-rc.1")[0] == []
+    assert check_wheel.check(wheel, "1.2.3rc1")[0] == []
+    assert any("is not __version__" in p for p in check_wheel.check(wheel, "1.2.3-rc.2")[0])
+    assert any("is not __version__" in p for p in check_wheel.check(wheel, "1.2.3")[0])
+    assert check_wheel.check(_wheel(tmp_path, GOOD), "1.2.3")[0] == []
+    assert check_wheel.normalise_version("0.1.0") == "0.1.0"
+    assert check_wheel.normalise_version("0.1.0-rc.1") == "0.1.0rc1"

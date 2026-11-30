@@ -3,7 +3,7 @@
 Usage: python scripts/check_wheel.py dist/m17_reflector_bench-<version>-py3-none-any.whl
 
 Fails (exit 1, one line per problem) unless the wheel holds the web view and the built-in clips, its metadata version
-is the package's ``__version__`` (read from src/m17bench/version.py), and it carries nothing from tests/, tmp/ or
+is the package's ``__version__`` (an rc may be spelt ``0.1.0-rc.1`` or ``0.1.0rc1``; read from src/m17bench/version.py), and it carries nothing from tests/, tmp/ or
 .claude/. Prints the file count when it passes.
 """
 
@@ -26,6 +26,14 @@ def source_version(path: Path = VERSION_FILE) -> str:
     if not match:
         raise ValueError(f"no __version__ in {path}")
     return match.group(1)
+
+
+def normalise_version(version: str) -> str:
+    """The wheel's spelling of a SemVer release: ``0.1.0-rc.1`` and ``0.1.0rc1`` both become ``0.1.0rc1``."""
+    match = re.fullmatch(r"(\d+\.\d+\.\d+)(?:[-.]?rc[-.]?(\d+))?", version.strip())
+    if not match:
+        return version.strip()
+    return match.group(1) + (f"rc{int(match.group(2))}" if match.group(2) else "")
 
 
 def metadata_version(names: list[str], read) -> str | None:
@@ -52,7 +60,7 @@ def check(wheel: Path, version: str) -> tuple[list[str], int]:
         found = metadata_version(names, zf.read)
         if found is None:
             problems.append("no Version in the wheel's METADATA")
-        elif found != version:
+        elif normalise_version(found) != normalise_version(version):
             problems.append(f"metadata version {found} is not __version__ {version}")
         for name in names:
             if any(part in FORBIDDEN_PARTS for part in name.split("/")[:-1]):

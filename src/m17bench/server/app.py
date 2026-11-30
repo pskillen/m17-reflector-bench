@@ -243,7 +243,9 @@ class CaptureSettings(BaseModel):
 
     only_sources: list[str] | None = Field(None, description="record only these sources; empty: every source")
     retention_days: StrictInt | None = Field(None, description="delete recordings older than this; null: keep them")
-    max_gb: StrictInt | StrictFloat | None = Field(None, description="delete the oldest recordings above this size; null: no limit")
+    max_gb: StrictInt | StrictFloat | None = Field(
+        None, description="delete the oldest recordings above this size; null: no limit"
+    )
 
 
 class TxSettingsIn(BaseModel):

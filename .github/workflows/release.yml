@@ -38,7 +38,8 @@ jobs:
         run: |
           echo "$TAG" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$' || { echo "not a bare SemVer tag: $TAG"; exit 1; }
           version="$(.venv/bin/python -c 'from m17bench import __version__; print(__version__)')"
-          [ "$TAG" = "$version" ] || { echo "tag $TAG is not __version__ $version"; exit 1; }
+          norm() { .venv/bin/python -c 'import sys; sys.path.insert(0, "scripts"); from check_wheel import normalise_version; print(normalise_version(sys.argv[1]))' "$1"; }
+          [ "$(norm "$TAG")" = "$(norm "$version")" ] || { echo "tag $TAG is not __version__ $version"; exit 1; }
       - name: Release notes from CHANGELOG.md
         if: github.ref_type == 'tag'
         env:
