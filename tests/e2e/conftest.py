@@ -4,7 +4,7 @@ page through Playwright's sync API (the pattern of the owner's mm9pdy-sdr-workbe
 Fixtures later screens use:
 
 - ``bench``: the bench on ``http://127.0.0.1:<port>/`` (``base_url``, ``token``, ``fake``, ``pair_url``, ``api()``,
-  ``play()``).
+  ``play()``, ``recording_dir()``).
 - ``prefixed_bench``: the same, and the same app also served at ``https://m17.example.test:<port>/m17/`` through
   ``PrefixShim`` (what the owner's nginx does); ``public_base`` and ``pair_url`` are that public URL.
 - ``page_at``: ``page_at("phone" | "desktop" | (w, h))`` opens a page in a fresh browser context; on a failure each
@@ -39,6 +39,7 @@ from m17bench.config import load_config, normalise_public_url
 from m17bench.daemon import Daemon
 from m17bench.secret import TokenSource
 from m17bench.server.app import create_app
+from m17bench.store import RecordingStore
 from m17bench.tx import TxLimits
 
 try:
@@ -59,9 +60,10 @@ def until(predicate: Callable[[], object], timeout: float = 10.0) -> None:
         time.sleep(0.02)
 
 
-def stream_datagrams(sid: int, frames: int) -> list[bytes]:
-    """``frames`` stream frames from N0CALL (the last with the end bit), then a 0x8000 trailer."""
-    out = [packet(i if i < frames - 1 else i | 0x8000, sid=sid) for i in range(frames)]
+def stream_datagrams(sid: int, frames: int, drop: tuple[int, ...] = ()) -> list[bytes]:
+    """``frames`` stream frames from N0CALL (the last with the end bit), then a 0x8000 trailer; the frame numbers in
+    ``drop`` are left out."""
+    out = [packet(i if i < frames - 1 else i | 0x8000, sid=sid) for i in range(frames) if i not in drop]
     return [p.to_bytes() for p in out] + [packet(0x8000, sid=sid).to_bytes()]
 
 
@@ -201,13 +203,17 @@ class Bench:
 
         until(ready, timeout)
 
-    def play(self, sid: int, frames: int = 20, gap_s: float = 0.04) -> Future:
-        """Have the fake reflector send a ``frames``-frame stream from N0CALL to module T; returns at once (the future
-        completes when the last datagram has gone)."""
+    def play(self, sid: int, frames: int = 20, gap_s: float = 0.04, drop: tuple[int, ...] = ()) -> Future:
+        """Have the fake reflector send a ``frames``-frame stream from N0CALL to module T, leaving out the frame
+        numbers in ``drop``; returns at once (the future completes when the last datagram has gone)."""
         assert self.loop is not None
         return asyncio.run_coroutine_threadsafe(
-            self.fake.send_to_clients("T", stream_datagrams(sid, frames), gap_s), self.loop
+            self.fake.send_to_clients("T", stream_datagrams(sid, frames, drop), gap_s), self.loop
         )
+
+    def recording_dir(self, rec_id: str) -> Path:
+        """The folder of a recording this bench wrote."""
+        return RecordingStore(self.data).path_of(rec_id)
 
 
 @pytest.fixture
