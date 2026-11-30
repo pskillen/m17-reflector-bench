@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 import socket
 from collections.abc import Callable
 from typing import Self
@@ -100,6 +101,84 @@ def test_falls_back_to_conn_when_listen_only_is_refused(fake_reflector: Factory)
             await s.linked()
             assert s.link.status().mode == "conn-fallback"
             assert s.fake.count(b"LSTN") >= 1 and s.fake.count(b"CONN") >= 1
+
+    asyncio.run(body())
+
+
+def test_falls_back_to_conn_when_listen_only_is_ignored(fake_reflector: Factory) -> None:
+    async def body() -> None:
+        async with Session(fake_reflector(ignore=("LSTN",))) as s:
+            await s.linked()
+            status = s.link.status()
+            assert status.mode == "conn-fallback"
+            assert status.fallback_reason == "the reflector did not answer a listen-only link request"
+            assert s.fake.count(b"LSTN") == FAST.silent_tries and s.fake.count(b"CONN") == 1
+
+    asyncio.run(body())
+
+
+def test_relinks_with_conn_straight_away_once_listen_only_was_ignored(fake_reflector: Factory) -> None:
+    async def body() -> None:
+        timers = LinkTimers(retry_s=0.05, pong_s=5.0, dead_s=0.3, disc_retry_s=0.05, disc_tries=3)
+        async with Session(fake_reflector(ignore=("LSTN",), ping_s=0.05), timers=timers) as s:
+            await s.linked()
+            lstns = s.fake.count(b"LSTN")
+            s.fake.silent = True  # stop pinging: the link goes dead and relinks
+            await wait_until(lambda: s.link.status().relinks == 1)
+            s.fake.silent = False
+            await s.linked()
+            assert s.link.status().mode == "conn-fallback"
+            assert s.fake.count(b"LSTN") == lstns and s.fake.count(b"CONN") >= 2
+
+    asyncio.run(body())
+
+
+def test_without_fallback_an_ignored_listen_link_keeps_asking_with_lstn_only(fake_reflector: Factory) -> None:
+    async def body() -> None:
+        async with Session(fake_reflector(ignore=("LSTN",)), lstn_fallback=False) as s:
+            await wait_until(lambda: s.fake.count(b"LSTN") > FAST.silent_tries, timeout=5.0)
+            assert s.state == LinkState.LINKING and s.fake.count(b"CONN") == 0
+
+    asyncio.run(body())
+
+
+def test_unanswered_requests_back_off_up_to_the_cap(fake_reflector: Factory) -> None:
+    async def body() -> None:
+        timers = LinkTimers(retry_s=0.05, retry_max_s=0.2, pong_s=5.0, dead_s=5.0, disc_retry_s=0.05, disc_tries=3)
+        async with Session(fake_reflector(ignore=("LSTN", "CONN")), timers=timers) as s:
+            await wait_until(lambda: len(s.fake.received) >= 8, timeout=5.0)
+            loop_times = s.fake.times[:8]
+            gaps = [b - a for a, b in itertools.pairwise(loop_times)]
+            # 0.05, 0.1, 0.2, then capped at 0.2; without backoff all eight would arrive within 0.4 s
+            assert gaps[0] < gaps[1] < gaps[2]
+            assert all(g < 0.35 for g in gaps)
+            assert loop_times[-1] - loop_times[0] > 1.0
+            # alternating: three LSTNs, three CONNs, then LSTN again
+            kinds = [data[:4] for data, _ in s.fake.received[:7]]
+            assert kinds == [b"LSTN"] * 3 + [b"CONN"] * 3 + [b"LSTN"]
+            assert s.state == LinkState.LINKING
+
+    asyncio.run(body())
+
+
+def test_an_answer_resets_the_backoff(fake_reflector: Factory) -> None:
+    async def body() -> None:
+        timers = LinkTimers(retry_s=0.05, retry_max_s=10.0, pong_s=5.0, dead_s=5.0, disc_retry_s=0.05, disc_tries=3)
+        async with Session(fake_reflector(ignore=("LSTN",)), timers=timers) as s:
+            await s.linked()  # three silent LSTNs grew the wait; the CONN answer resets it
+            assert s.link._wait_s == timers.retry_s
+
+    asyncio.run(body())
+
+
+def test_arming_while_backing_off_asks_with_conn_at_once(fake_reflector: Factory) -> None:
+    async def body() -> None:
+        timers = LinkTimers(retry_s=5.0, pong_s=5.0, dead_s=5.0, disc_retry_s=0.05, disc_tries=3)
+        async with Session(fake_reflector(ignore=("LSTN",)), timers=timers) as s:
+            await wait_until(lambda: s.fake.count(b"LSTN") == 1)
+            await s.link.set_talk(True)  # the next LSTN is 5 s away; the mode change must not wait for it
+            await wait_until(lambda: s.state == LinkState.LINKED, timeout=1.0)
+            assert s.link.status().mode == "talk"
 
     asyncio.run(body())
 
@@ -313,6 +392,7 @@ def test_without_fallback_and_not_talking_no_conn_is_sent(fake_reflector: Factor
 def test_timer_defaults() -> None:
     t = LinkTimers()
     assert (t.retry_s, t.pong_s, t.dead_s, t.disc_retry_s, t.disc_tries) == (5.0, 10.0, 30.0, 1.0, 5)
+    assert (t.retry_max_s, t.silent_tries) == (300.0, 3)
 
 
 def test_link_callsign() -> None:

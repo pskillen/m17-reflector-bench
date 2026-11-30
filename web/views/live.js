@@ -59,6 +59,7 @@ function LinkCard({ link, now }) {
     </div>
     ${link.error && html`<p class="error">${link.error}</p>`}
     ${st.refused_reason && html`<p class="error">${st.refused_reason}</p>`}
+    ${st.mode === "conn-fallback" && st.fallback_reason && html`<p class="muted small" data-test="link-fallback">${st.fallback_reason}; linked with CONN</p>`}
     <footer><${CaptureToggle} link=${link} /></footer>
   </article>`;
 }

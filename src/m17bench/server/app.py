@@ -75,6 +75,7 @@ class LinkStatusOut(BaseModel):
     last_packet_mono_ns: int | None
     refused_reason: str | None
     peer_address: str | None = None
+    fallback_reason: str | None = None
 
 
 class ActiveStream(BaseModel):

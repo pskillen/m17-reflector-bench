@@ -17,7 +17,18 @@ from m17bench.links.client import CallsignError, link_callsign
 from m17bench.store.recordings import Recording, RecordingStore
 
 POLL_S = 0.2
-_LINK_FIELDS = ("state", "mode", "host", "port", "module", "callsign", "designation", "relinks", "refused_reason")
+_LINK_FIELDS = (
+    "state",
+    "mode",
+    "host",
+    "port",
+    "module",
+    "callsign",
+    "designation",
+    "relinks",
+    "refused_reason",
+    "fallback_reason",
+)
 
 
 def register(subparsers: argparse._SubParsersAction) -> None:
@@ -107,6 +118,8 @@ async def run_capture(args: argparse.Namespace, *, stop: asyncio.Event | None = 
             emit_json({"event": "link", **{k: v for k, v in status_json(status).items() if k in _LINK_FIELDS}}, out)
         else:
             detail = status.refused_reason or status.mode or ""
+            if status.mode == "conn-fallback" and status.fallback_reason:
+                detail += f" ({status.fallback_reason})"
             print(f"link {status.state}{'  ' + detail if detail else ''}", file=sys.stderr, flush=True)
 
     stop = stop or asyncio.Event()

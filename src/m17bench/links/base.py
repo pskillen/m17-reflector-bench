@@ -19,7 +19,9 @@ class LinkState(StrEnum):
 class LinkTimers:
     """Link timing in seconds. The defaults follow Part II; tests pass scaled-down values."""
 
-    retry_s: float = 5.0  # resend LSTN/CONN until answered
+    retry_s: float = 5.0  # first wait before resending an unanswered LSTN/CONN; doubles on each silence
+    retry_max_s: float = 300.0  # the longest wait between resends
+    silent_tries: int = 3  # unanswered LSTNs before trying CONN (with lstn_fallback), and CONNs before LSTN again
     pong_s: float = 10.0  # our own keep-alive PONG
     dead_s: float = 30.0  # nothing received for this long: the link is dead
     disc_retry_s: float = 1.0  # resend DISC until acknowledged
@@ -42,3 +44,4 @@ class LinkStatus:
     last_packet_mono_ns: int | None
     refused_reason: str | None
     peer_address: str | None = None  # the reflector's resolved address
+    fallback_reason: str | None = None  # why a conn-fallback link is not listen-only

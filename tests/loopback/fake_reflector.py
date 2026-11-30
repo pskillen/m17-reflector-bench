@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import time
 from typing import Any
 
 from m17bench.protocol.packets import Control, build_ackn, build_disc_ack, build_nack, build_ping, classify
@@ -23,7 +24,7 @@ class _Protocol(asyncio.DatagramProtocol):
 
 
 class FakeReflector:
-    """``ack_disc_after``: acknowledge a client's DISC from its n-th try; 0 never acknowledges."""
+    """``ignore``: link requests (``LSTN``, ``CONN``) dropped without an answer. ``ack_disc_after``: acknowledge a client's DISC from its n-th try; 0 never acknowledges."""
 
     def __init__(
         self,
@@ -31,15 +32,18 @@ class FakeReflector:
         designation: str = "M17-TST",
         modules: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
         accept_lstn: bool = True,
+        ignore: tuple[str, ...] = (),
         ping_s: float = 3.0,
         ack_disc_after: int = 1,
     ) -> None:
         self.designation = designation
         self.modules = modules
         self.accept_lstn = accept_lstn
+        self.ignore = ignore  # request kinds (LSTN, CONN) dropped without an answer
         self.ping_s = ping_s
         self.ack_disc_after = ack_disc_after
         self.received: list[tuple[bytes, Peer]] = []
+        self.times: list[float] = []  # monotonic arrival time of each received datagram
         self.clients: dict[Peer, tuple[str, str, str]] = {}
         self.silent = False
         self.pings_sent = 0
@@ -88,11 +92,14 @@ class FakeReflector:
 
     def _received(self, data: bytes, peer: Peer) -> None:
         self.received.append((data, peer))
+        self.times.append(time.monotonic())
         if data[:4] == b"CONN" and len(data) == 37:
             self._send(build_nack(), peer)
             return
         packet = classify(data)
         if not isinstance(packet, Control):
+            return
+        if packet.kind in self.ignore:
             return
         if packet.kind in ("CONN", "LSTN"):
             ok = packet.module in self.modules and (packet.kind == "CONN" or self.accept_lstn)

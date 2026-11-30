@@ -100,7 +100,8 @@ A **link** is its config fields (`id`, `kind`, `host`, `port`, `module`, `captur
 `state` (`idle`, `linking`, `linked`, `relinking`, `refused`, `stopped`), `last_packet_age_s` (seconds since anything
 came from the reflector, or `null`), `status` (the live link: `mode`
 `listen`/`conn-fallback`/`talk`, `callsign`, `designation`, `relinks`, `last_packet_mono_ns`, `refused_reason`,
-`peer_address` (the reflector's resolved address); `null` when not running), `error` (why it could not start) and `active_streams` (`stream`, `sid`, `src`, `dst`, `frames`,
+`peer_address` (the reflector's resolved address), `fallback_reason` (why a `conn-fallback` link is not
+listen-only, else `null`); `null` when not running), `error` (why it could not start) and `active_streams` (`stream`, `sid`, `src`, `dst`, `frames`,
 `missing`).
 
 The **tx state** is `state` (`disarmed`, `armed`, `waiting_for_module`, `transmitting`, `cooling_down`), `armed`,
