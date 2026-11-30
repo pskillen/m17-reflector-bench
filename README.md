@@ -4,11 +4,15 @@
 records the voice and data streams that pass through, and reports on what it saw, so reflector operators and
 developers can check how a reflector behaves.
 
-**Status:** pre-release. Capture: done (foreground capture, the daemon and its API, LAN access with HTTPS and phone
-pairing). Test transmit: guarded sending of clips (`m17bench arm`, `m17bench send`). Delayed echo: done. The web view: Live,
-Library, Recording, Send, Echo and Settings.
+**Status:** 0.1.0, the first release ([changelog](CHANGELOG.md)). Capture: done (foreground capture, the daemon and
+its API, LAN access with HTTPS and phone pairing). Test transmit: guarded sending of clips (`m17bench arm`, `m17bench
+send`). Delayed echo: done, off by default. Compare: streams frame by frame and the decoder check. The web view: Live,
+Library, Recording, Send, Echo, Settings and Compare.
 
-## Install from a checkout
+## Install
+
+Releases are on GitHub, not PyPI: install the wheel from a release with `uv tool install <wheel URL>` or `pipx`; see
+[install](docs/guide/install.md). From a checkout:
 
 ```bash
 uv sync
