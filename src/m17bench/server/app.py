@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -12,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import segno
-from fastapi import FastAPI, Query, Request
+from fastapi import FastAPI, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
@@ -23,6 +24,7 @@ from m17bench.daemon import EVENT_TYPES, Daemon, DaemonError, Subscription
 from m17bench.secret import SecretError, TokenSource, rotate_token
 from m17bench.server.auth import AuthMiddleware, public_refusal
 from m17bench.server.runtime import pairing_url, public_pairing_url
+from m17bench.server.static import create_router, import_map_hash, web_dir
 from m17bench.store.paths import PathError, inside
 from m17bench.tx.guard import Refusal
 from m17bench.version import __version__
@@ -339,6 +341,28 @@ def _sse(event: dict) -> str:
     return f"event: {event['type']}\ndata: {json.dumps(event)}\n\n"
 
 
+def _event_types(types: str | None) -> set[str] | None:
+    """``?types=a,b`` as a set (None: every type). Raises ``DaemonError`` (400) on an unknown type."""
+    if not types:
+        return None
+    wanted = {t.strip() for t in types.split(",") if t.strip()}
+    unknown = wanted - EVENT_TYPES
+    if unknown:
+        raise DaemonError(f"unknown event types: {', '.join(sorted(unknown))}", 400)
+    return wanted
+
+
+async def _drain(websocket: WebSocket, sub: Subscription) -> None:
+    """Read and drop what the page sends, until it disconnects; then end ``sub`` so the sender stops too."""
+    try:
+        while True:
+            message = await websocket.receive()
+            if message["type"] == "websocket.disconnect":
+                return
+    finally:
+        sub.close()
+
+
 async def _event_stream(sub: Subscription) -> AsyncIterator[str]:
     try:
         yield ": subscribed\n\n"
@@ -391,6 +415,7 @@ def create_app(
     )
     app.state.daemon = daemon
     app.state.bind, app.state.port, app.state.tls = bind, port, tls
+    root = web_dir()
     app.add_middleware(
         AuthMiddleware,
         bind=bind,
@@ -398,6 +423,7 @@ def create_app(
         port=port,
         public_url=public_url,
         public_transmit=public_transmit,
+        script_hash=import_map_hash(root),
     )
 
     @app.exception_handler(DaemonError)
@@ -441,10 +467,12 @@ def create_app(
 
     # -- status and links -----------------------------------------------------------------------------------------
 
+    def _status(public: bool) -> dict:
+        return {**daemon.status(), "access": {"public": public, "transmit": not (public and not public_transmit)}}
+
     @app.get("/api/status", response_model=StatusOut, responses=ERRORS)
     async def status(request: Request) -> dict:
-        public = request.state.m17bench_public
-        return {**daemon.status(), "access": {"public": public, "transmit": not _no_transmit(request)}}
+        return _status(request.state.m17bench_public)
 
     @app.get("/api/links", response_model=list[LinkOut], responses=ERRORS)
     async def list_links() -> list[dict]:
@@ -647,13 +675,7 @@ def create_app(
 
     @app.get("/api/events", responses={**ERRORS, 200: {"content": {"text/event-stream": {}}}})
     async def events(types: str | None = None) -> StreamingResponse:
-        wanted = None
-        if types:
-            wanted = {t.strip() for t in types.split(",") if t.strip()}
-            unknown = wanted - EVENT_TYPES
-            if unknown:
-                raise DaemonError(f"unknown event types: {', '.join(sorted(unknown))}", 400)
-        sub = daemon.events.subscribe(wanted)
+        sub = daemon.events.subscribe(_event_types(types))
         assert isinstance(sub, Subscription)
         return StreamingResponse(
             _event_stream(sub),
@@ -661,4 +683,36 @@ def create_app(
             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
         )
 
+    @app.websocket("/api/ws")
+    async def live_socket(websocket: WebSocket) -> None:
+        """Read-only: ``hello`` with the status, then every event, and a keep-alive; what the page sends is ignored."""
+        try:
+            wanted = _event_types(websocket.query_params.get("types"))
+        except DaemonError:
+            await websocket.close(code=1008)
+            return
+        sub = daemon.events.subscribe(wanted)
+        assert isinstance(sub, Subscription)
+        try:
+            await websocket.accept()
+            await websocket.send_json({"type": "hello", "status": _status(websocket.state.m17bench_public)})
+            reader = asyncio.create_task(_drain(websocket, sub))
+            try:
+                while True:
+                    try:
+                        event = await sub.get(KEEPALIVE_S)
+                    except StopAsyncIteration:
+                        break
+                    await websocket.send_json({"type": "keepalive"} if event is None else event)
+            finally:
+                gone = reader.done()  # the page went away: the reader ended the subscription
+                reader.cancel()
+            if not gone:
+                await websocket.close(code=1001)  # the server is stopping
+        except (WebSocketDisconnect, RuntimeError):
+            pass  # the page went away mid-send
+        finally:
+            sub.close()
+
+    app.include_router(create_router(root))
     return app

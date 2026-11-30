@@ -8,7 +8,9 @@ hash and plug-in CSP.
 view under. A request is *public* when its Host is that name, or when a public URL is set and the request carries any
 proxy header (a proxy that forgot to set Host sends the listener's own). A public request is the web view's: cookie only
 (a Bearer token is refused there, even a valid one), ``?t=`` pairing only on ``GET /``, Origin equal to the public
-origin on writes, WebSockets and ``GET /api/events``, and only the routes in ``PUBLIC_ROUTES``. Routes of kind
+origin on writes, WebSockets and ``GET /api/events``, and only the routes in ``PUBLIC_ROUTES``. Routes of kind ``static``
+(the page at ``/`` and its ``/assets/``) need no cookie or token anywhere: they hold no data, and after a cross-site
+login redirect a SameSite=Strict cookie is not sent on the first load. Routes of kind
 ``transmit`` (arming, sending) are refused unless ``public_transmit``. Routes whose answer depends on the body or the
 transmit state check ``request.state.m17bench_public`` themselves.
 """
@@ -48,12 +50,15 @@ _PROXY_HEADERS = (
     "cf-ray",
 )
 # Every route a public request may reach: (methods, path, kind), the path matched in full against ``scope["path"]``.
-# Kind ``web`` is the web view's; kind ``transmit`` can arm or send and needs ``http.public_allow_transmit``. A route
+# Kind ``static`` is the page and its files (no cookie needed, here or locally); kind ``web`` is the web view's API;
+# kind ``transmit`` can arm or send and needs ``http.public_allow_transmit``. A route
 # not named here is refused publicly, so a new route stays off the public URL until it is classified (and listed in
 # ``tests/server/test_public.py``). A WebSocket is matched as ``GET``.
 PUBLIC_ROUTES = tuple(
     (frozenset(methods.split()), re.compile(path), kind)
     for methods, path, kind in (
+        ("GET", r"/", "static"),
+        ("GET", r"/assets/.+", "static"),
         ("GET", r"/api/status", "web"),
         ("GET POST", r"/api/links", "web"),
         ("PUT DELETE", r"/api/links/[^/]+", "web"),
@@ -70,6 +75,7 @@ PUBLIC_ROUTES = tuple(
         ("GET", r"/api/tls", "web"),
         ("GET", r"/api/tls/ca\.(pem|crt)", "web"),
         ("GET", r"/api/events", "web"),
+        ("GET", r"/api/ws", "web"),
         ("POST", r"/api/tx/(disarm|stop)", "web"),
         ("PUT", r"/api/echo", "web"),  # the route lets only {"enabled": false} through without transmit
         ("POST", r"/api/tx/arm", "transmit"),
@@ -111,10 +117,18 @@ class AuthMiddleware:
         port: int | None = None,
         public_url: str | None = None,
         public_transmit: bool = False,
+        script_hash: str | None = None,
     ):
         """``port``, when given, is the listening port: a Host header must carry it or no port at all. ``public_url``
-        is normalised (``config.normalise_public_url``)."""
+        is normalised (``config.normalise_public_url``). ``script_hash`` (``'sha256-...'``) is the page's inline import
+        map, added to the CSP's ``script-src``."""
         self.app = app
+        self.security_headers = dict(SECURITY_HEADERS)
+        if script_hash is not None:
+            policy = SECURITY_HEADERS["Content-Security-Policy"]
+            self.security_headers["Content-Security-Policy"] = policy.replace(
+                "script-src 'self';", f"script-src 'self' {script_hash};"
+            )
         hosts = "|".join(re.escape(host) for host in {authority_host(bind), "localhost", "127.0.0.1"})
         ports = "[0-9]{1,5}" if port is None else str(int(port))
         self.host_pattern = re.compile(rf"(?:{hosts})(?::{ports})?", re.ASCII | re.IGNORECASE)
@@ -168,7 +182,7 @@ class AuthMiddleware:
                         else (k, v)
                         for k, v in headers
                     ]
-                headers.extend((key.lower().encode(), value.encode()) for key, value in SECURITY_HEADERS.items())
+                headers.extend((key.lower().encode(), value.encode()) for key, value in self.security_headers.items())
                 message = {**message, "headers": headers}
             await send(message)
 
@@ -217,10 +231,11 @@ class AuthMiddleware:
             return self._paired(request, host, cookie, public)
 
         authorization = request.headers.getlist("authorization")
-        if public:
-            if authorization:
-                return public_refusal("public_bearer")
-        elif len(authorization) == 1:
+        if public and authorization:
+            return public_refusal("public_bearer")
+        if method == "GET" and public_route_kind(method, path) == "static":
+            return None  # the page and its files: no data, no cookie needed (never a WebSocket: method is None)
+        if not public and len(authorization) == 1:
             scheme, _, credential = authorization[0].partition(" ")
             if scheme.lower() == "bearer" and _matches(credential, token):
                 return self._admit(request, token, public)

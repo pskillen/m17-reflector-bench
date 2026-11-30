@@ -12,7 +12,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from server._server_helpers import datagrams, wait_until, write_config
+from server._server_helpers import app_routes, datagrams, wait_until, write_config
 
 from m17bench.cli import build_parser
 from m17bench.cli._common import CliError
@@ -221,6 +221,8 @@ def test_link_routes_and_errors(fake_reflector, tmp_path: Path) -> None:
 
             spec = (await c.get("/api/openapi.json")).json()
             paths = {(m.upper(), p) for p, ops in spec["paths"].items() for m in ops}
+            web = {("GET", "/"), ("GET", "/assets/{path:path}"), ("WS", "/api/ws"), ("GET", "/api/openapi.json")}
+            assert app_routes(tmp_path) == paths | web  # the routes outside the OpenAPI document
             expected = {
                 ("GET", "/api/status"),
                 ("GET", "/api/links"),

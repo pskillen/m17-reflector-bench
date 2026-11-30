@@ -30,6 +30,9 @@ m17bench = "m17bench.cli:main"
 [tool.hatch.build.targets.wheel]
 packages = ["src/m17bench"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"web" = "m17bench/web"
+
 [tool.ruff]
 line-length = 120
 target-version = "py312"

@@ -13,10 +13,12 @@ from pathlib import Path
 
 import httpx
 import pytest
-from server._server_helpers import wait_until, write_config
+from server._server_helpers import app_routes, wait_until, write_config
 from starlette.responses import PlainTextResponse, RedirectResponse
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocket, WebSocketDisconnect
+from websockets.asyncio.client import connect
+from websockets.exceptions import InvalidStatus
 
 from m17bench.cli import build_parser, main
 from m17bench.cli._common import CliError
@@ -37,6 +39,9 @@ FAST = TxLimits(spacing_s=0.3, busy_quiet_s=0.2, busy_wait_s=0.6)
 # Every route the API has, classified for the public URL. A route missing here fails
 # test_every_route_is_classified_for_the_public_url until someone decides what it is.
 ROUTES = {
+    ("GET", "/"): "static",
+    ("GET", "/assets/{path:path}"): "static",
+    ("WS", "/api/ws"): "web",
     ("GET", "/api/status"): "web",
     ("GET", "/api/links"): "web",
     ("POST", "/api/links"): "web",
@@ -66,7 +71,12 @@ ROUTES = {
     ("POST", "/api/sends"): "transmit",
     ("GET", "/api/openapi.json"): "refused",
 }
-MADE_UP = {"{link_id}": "zz-none", "{rec_id}": "20260101T000000Z-none", "{name}": "report.json"}
+MADE_UP = {
+    "{link_id}": "zz-none",
+    "{rec_id}": "20260101T000000Z-none",
+    "{name}": "report.json",
+    "{path:path}": "app.js",
+}
 
 
 @pytest.fixture(autouse=True)
@@ -254,10 +264,26 @@ def test_public_events_need_the_public_origin(fake_reflector, tmp_path: Path) ->
     asyncio.run(body())
 
 
+async def _socket(base: str, headers: dict[str, str]) -> int:
+    """The HTTP status a WebSocket handshake to ``/api/ws`` gets (101 when accepted). ``Host`` is the listener's: a proxy
+    header makes it public."""
+    url = base.replace("http://", "ws://") + "/api/ws"
+    origin = next((v for k, v in headers.items() if k.lower() == "origin"), None)
+    headers = {k: v for k, v in headers.items() if k.lower() not in ("host", "origin")}
+    try:
+        async with connect(url, additional_headers=headers, origin=origin, open_timeout=5) as ws:
+            await asyncio.wait_for(ws.recv(), 5)
+            return 101
+    except InvalidStatus as exc:
+        return exc.response.status_code
+
+
 async def _call(c: httpx.AsyncClient, method: str, template: str) -> httpx.Response | int:
     path = template
     for placeholder, value in MADE_UP.items():
         path = path.replace(placeholder, value)
+    if method == "WS":
+        return await _socket(str(c.base_url).rstrip("/"), dict(c.headers))
     if (method, template) == ("GET", "/api/events"):
         return (await first_line(c, path, timeout=None))[0]
     return await c.request(method, path)
@@ -272,10 +298,7 @@ def test_every_route_is_classified_for_the_public_url(fake_reflector, tmp_path: 
 
     async def check(http: dict, transmit: bool) -> None:
         async with serving(fake_reflector(), tmp_path / str(transmit), http=http) as bench:
-            async with bench.local() as local:
-                spec = (await local.get("/api/openapi.json")).json()
-                routes = {(m.upper(), path) for path, methods in spec["paths"].items() for m in methods}
-                assert set(ROUTES) == routes | {("GET", "/api/openapi.json")}
+            assert set(ROUTES) == app_routes(tmp_path / f"routes-{transmit}")
             rotate = ("POST", "/api/token/rotate")
             async with bench.public() as public:
                 for (method, template), kind in sorted(ROUTES.items()):
@@ -283,7 +306,11 @@ def test_every_route_is_classified_for_the_public_url(fake_reflector, tmp_path: 
                         continue  # last: it changes the cookie
                     r = await _call(public, method, template)
                     where = (method, template, transmit)
-                    if kind == "web" or (kind == "transmit" and transmit):
+                    if kind == "static":  # no cookie needed
+                        assert _status(r) not in (401, 403), where
+                        async with httpx.AsyncClient(base_url=bench.base, headers=PROXIED, timeout=5) as anon:
+                            assert _status(await _call(anon, method, template)) not in (401, 403), where
+                    elif kind == "web" or (kind == "transmit" and transmit):
                         assert _status(r) != 403, where
                     elif kind == "transmit":
                         assert refused(r, "public_transmit"), where
@@ -292,7 +319,6 @@ def test_every_route_is_classified_for_the_public_url(fake_reflector, tmp_path: 
                     if (method, template) == ("POST", "/api/tx/arm") and transmit:
                         assert (await public.post("/api/tx/disarm")).status_code == 200
                 for method, path in (
-                    ("GET", "/"),
                     ("HEAD", "/api/status"),
                     ("OPTIONS", "/api/status"),
                     ("POST", "/api/not-a-route"),
