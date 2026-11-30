@@ -15,6 +15,8 @@ export const recent = signal([]); // the last RECENT stream_close events, newest
 export const paired = signal(true); // false after any 401
 export const connected = signal("connecting"); // connecting | open | closed
 export const notice = signal(null); // {words, at}: the last failed action, shown until dismissed
+// The last recording_changed or recording_deleted event: Library and Recording re-read when it changes.
+export const recordingEvent = signal(null);
 // Browser-clock milliseconds at which each link last heard its reflector (from last_packet_age_s and stream events).
 export const heard = signal({});
 // When this page first saw the current send (tx.current.id), for the TX band's elapsed seconds.
@@ -100,6 +102,10 @@ export function applyEvent(event) {
         hear(event.link);
         break;
       }
+      case "recording_changed":
+      case "recording_deleted":
+        recordingEvent.value = event;
+        break;
       case "tx_state": {
         const { type, utc, ...state } = event;
         setTx(state);

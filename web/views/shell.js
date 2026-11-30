@@ -6,12 +6,19 @@ import { useState } from "preact/hooks";
 import { api } from "../api.js";
 import { useNow } from "../format.js";
 import { armedUntil, connected, notice, paired, status, tx, txSeen } from "../state.js";
+import { Library } from "./library.js";
 import { Live } from "./live.js";
+import { Recording } from "./recording.js";
 
 const html = htm.bind(h);
 
-// {id, label, view}: `#/<id>` shows `view`. The first is the default.
-export const SCREENS = [{ id: "live", label: "Live", view: Live }];
+// {id, label, view, hidden?, parent?}: `#/<id>` shows `view`. The first is the default. A `hidden` screen is left out
+// of the screen list; while it shows, its `parent` is marked as the current one.
+export const SCREENS = [
+  { id: "live", label: "Live", view: Live },
+  { id: "library", label: "Library", view: Library },
+  { id: "recording", label: "Recording", view: Recording, hidden: true, parent: "library" },
+];
 
 const ON_AIR = new Set(["transmitting", "waiting_for_module"]);
 
@@ -74,7 +81,7 @@ function Header() {
 
 function Screens({ active }) {
   return html`<nav class="screens" aria-label="Screens">
-    ${SCREENS.map(
+    ${SCREENS.filter((screen) => !screen.hidden).map(
       ({ id, label }) =>
         html`<a key=${id} href=${"#/" + id} aria-current=${id === active ? "page" : undefined}>${label}</a>`,
     )}

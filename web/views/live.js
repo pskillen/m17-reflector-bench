@@ -3,7 +3,7 @@ import htm from "htm";
 import { h } from "preact";
 import { useState } from "preact/hooks";
 import { api } from "../api.js";
-import { age, clockTime, seconds, useNow } from "../format.js";
+import { age, badges, clockTime, seconds, useNow } from "../format.js";
 import { access, active, heard, links, notice, recent, tx } from "../state.js";
 
 const html = htm.bind(h);
@@ -84,20 +84,12 @@ function Receiving({ stream }) {
   </article>`;
 }
 
-function badges(counts = {}) {
-  const out = [];
-  if (counts.missing) out.push(["gaps", `${counts.missing} missing`]);
-  if (counts.repeats || counts.conflicts) out.push(["repeats", `${counts.repeats + counts.conflicts} repeats`]);
-  if (counts.crc_fail) out.push(["crc", `${counts.crc_fail} CRC`]);
-  const late = (counts.late ?? 0) + (counts.late_frames ?? 0);
-  if (late) out.push(["late", `${late} late`]);
-  return out;
-}
-
 function ActivityRow({ close }) {
   return html`<li class="activity-row" data-test="activity-row">
     <span class="time mono">${clockTime(close.utc)}</span>
-    <span class="who mono">${close.src} → ${close.dst}</span>
+    ${close.recorded && close.id
+      ? html`<a class="who mono" href=${"#/recording/" + encodeURIComponent(close.id)}>${close.src} → ${close.dst}</a>`
+      : html`<span class="who mono">${close.src} → ${close.dst}</span>`}
     <span class="len">${seconds(close.duration_s)}</span>
     <span class="len">${close.frames} frames</span>
     <span class="badges">
