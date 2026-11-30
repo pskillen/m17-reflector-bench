@@ -6,7 +6,8 @@ uses pairing comes with the web view.
 
 The daemon listens on `127.0.0.1` unless told otherwise. To use it from a phone or another computer on the same
 network, give it one address of this computer on that network. Keep it off the internet: the bench refuses public
-addresses, and nothing here is meant to face one.
+addresses, and nothing here is meant to face one. The one exception is opt-in: a published URL behind Cloudflare Access
+and a reverse proxy, from which the bench will not transmit ([public URL](../public-access/README.md)).
 
 ## Choosing the listen address
 
@@ -39,7 +40,8 @@ loopback included:
 `pair a browser: run m17bench pair` instead, so the token is not written down by accident.
 
 The `Host` header must be the listen address, `localhost` or `127.0.0.1` (with the listening port or none), and a cookie-paired
-write must carry an `Origin` matching it; see [API auth](../../reference/api.md#auth).
+write must carry an `Origin` matching it; see [API auth](../../reference/api.md#auth). `http.public_url` adds one
+more accepted name, with its own cookie and Origin rules ([public URL](../public-access/README.md)).
 
 ## HTTPS
 

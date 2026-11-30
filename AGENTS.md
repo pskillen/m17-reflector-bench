@@ -34,6 +34,12 @@ Not every directory exists yet; each arrives with the step that needs it.
    packet-mode (`M17P`) datagram to a socket.
 4. **No real captures in the repo.** Recordings and captures that carry real callsigns are never committed.
 5. **Heavy jobs through `jobq`** where it is installed (`uv sync`, pytest, `scripts/check.sh`).
+6. **Base-path-safe URLs in the web view.** The bench may be published under a path
+   ([public URL](docs/features/public-access/README.md)): pages, assets, `fetch`, `EventSource` and websockets use
+   relative URLs, never ones starting with `/`.
+7. **Nothing new transmits from the public URL.** A new write route is refused there until it is listed in
+   `server/auth.py` on purpose; list it only if it cannot lead to a transmission. A websocket that takes commands must
+   check `m17bench_restricted` itself.
 
 ## Working
 

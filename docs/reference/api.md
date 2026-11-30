@@ -10,13 +10,20 @@ Every request is checked in this order:
 
 1. **Host.** The `Host` header must be exactly the listen address (`[...]` for IPv6), `127.0.0.1` or `localhost`, with
    the listening port or no port; otherwise 400
-   `Invalid Host`. This stops DNS-rebinding pages.
+   `Invalid Host`. This stops DNS-rebinding pages. With `http.public_url` set, its host name is accepted too (with
+   `:443` or no port when the URL names none).
 2. **Pairing.** `GET <any path>?t=<token>` with the right token answers a small page that sets the `mb` cookie
    (HttpOnly, SameSite=Strict, an HMAC of the token, never the token itself) and redirects to the same path without
    `t`. A wrong token is 401.
 3. **Bearer.** `Authorization: Bearer <token>` is accepted for scripts; the token is the one line in `<data>/secret`.
 4. **Cookie.** Otherwise the `mb` cookie must match, or 401 `Not paired`. With the cookie, every write (`POST`, `PUT`,
    `PATCH`, `DELETE`) and every WebSocket must carry an `Origin` equal to `http://<Host>` or `https://<Host>`, or 403.
+
+On the [public URL](../features/public-access/README.md) the redirect goes there (base path included), the cookie is
+`Secure` with the base path as its `Path`, and the `Origin` must be the public URL's own. Unless
+`http.public_allow_transmit`, a request from there (or carrying a proxy's headers) that would arm or send is 403
+`{"error": "refused: ...", "refusal": "public_host"}`, after the token check, as is any write route not
+[listed as allowed](../features/public-access/README.md#no-transmitting-from-the-public-url).
 
 CORS preflights are refused (403). Every response carries `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`,
 `X-Content-Type-Options: nosniff` and a `default-src 'self'` Content-Security-Policy. An unreadable secret answers 503.
@@ -60,7 +67,7 @@ unexpected failure is 500 `internal error` with the detail only in the daemon's 
 | `PUT /api/echo` | `{"enabled"?, "delay_s"?, "sources"?, "max_s"?, "target"?, "meta"?}`: turn [delayed echo](../features/echo/README.md) on or off and change its settings; only the fields given change, and everything but `enabled` is saved to the config's `echo` block. Answers the echo state. A bad value (`delay_s` outside 0.5-60, `sources` with `*`, `max_s` over `tx.max_stream_s`, `meta` not `text`/`keep`, an unknown `target` link, an unknown field) is 400 and changes nothing |
 | `GET /api/events` | Server-Sent Events, below |
 | `POST /api/token/rotate` | Write a new token; 204. Every cookie and Bearer token from the old one gets 401 from then on |
-| `GET /api/pair` | `{"url"}`: the pairing link for the listen address (`https://` when serving HTTPS) |
+| `GET /api/pair` | `{"url"}`: the pairing link for `http.public_url` when set, else for the listen address (`https://` when serving HTTPS) |
 | `GET /api/pair.svg` | That link as a QR code, `image/svg+xml` |
 | `GET /api/tls` | `{"on", "fingerprint", "not_after"}`: whether this daemon serves HTTPS, and its CA's SHA-256 fingerprint (colon-separated) and expiry |
 | `GET /api/tls/ca.pem` · `/api/tls/ca.crt` | The CA certificate as an attachment, PEM or DER (never a key); 404 when not serving HTTPS |

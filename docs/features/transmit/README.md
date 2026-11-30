@@ -10,7 +10,8 @@ sender asks for a permit with `acquire`, hands each packet to `transmit`, and en
 
 ## Interlocks
 
-Each refusal raises `Refusal` with a `code` and a message saying what to do.
+Each refusal raises `Refusal` with a `code` and a message saying what to do. Separately from the guard, the API
+refuses arming and sending from the [public URL](../public-access/README.md) unless the config allows it.
 
 | Interlock      | Rule                                                                                                      | Code                          |
 | -------------- | --------------------------------------------------------------------------------------------------------- | ----------------------------- |
