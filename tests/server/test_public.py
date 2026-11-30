@@ -62,6 +62,7 @@ ROUTES = {
     ("POST", "/api/clips"): "web",
     ("POST", "/api/clips/from-recording"): "web",
     ("GET", "/api/clips/{clip}/preview.wav"): "web",
+    ("POST", "/api/compare"): "web",
     ("POST", "/api/token/rotate"): "web",
     ("GET", "/api/pair"): "web",
     ("GET", "/api/pair.svg"): "web",

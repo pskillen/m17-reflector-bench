@@ -297,6 +297,7 @@ def test_link_routes_and_errors(fake_reflector, tmp_path: Path) -> None:
                 ("POST", "/api/clips"),
                 ("POST", "/api/clips/from-recording"),
                 ("GET", "/api/clips/{clip}/preview.wav"),
+                ("POST", "/api/compare"),
                 ("POST", "/api/token/rotate"),
                 ("GET", "/api/pair"),
                 ("GET", "/api/pair.svg"),
