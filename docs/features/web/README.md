@@ -67,4 +67,15 @@ of `{id, label, view}` each new screen joins. Elements tests rely on carry `data
 `M17BENCH_WEB_DIR` serves another copy of `web/` (for working on the page without reinstalling); a wheel carries the
 page as `m17bench/web`.
 
+## Testing
+
+Browser tests in `tests/e2e/` (marker `e2e`, left out of `scripts/check.sh`; run them with `scripts/e2e.sh`, and in
+CI's `e2e` job) drive Chromium through Playwright against a real bench linked to the loopback fake reflector. They
+cover pairing, the Live screen hearing a stream, the TX band and its Stop, and no sideways scrolling at phone and
+desktop widths. The same page is also tested as the owner publishes it: `tests/e2e/_proxy.py`'s prefix shim stands
+in for the reverse proxy (it serves the bench's app at `https://m17.example.test:<port>/m17/` over HTTPS, strips
+`/m17` and adds the proxy headers; Chromium maps the made-up name to 127.0.0.1), and the test checks that every
+request stays under `/m17/`, the cookie is `Secure` on that path, sending is off, and Stop still works. Failures
+leave a screenshot and a Playwright trace in `test-results/`.
+
 See also: [HTTP API](../../reference/api.md#the-web-view-and-the-live-socket), [daemon](../daemon/README.md).

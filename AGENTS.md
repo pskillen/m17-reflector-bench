@@ -45,5 +45,9 @@ Not every directory exists yet; each arrives with the step that needs it.
 ## Working
 
 - Setup: `uv sync --extra dev`. Checks: `scripts/check.sh` (ruff lint, ruff format check, pytest without `e2e`).
+- Browser tests: `uv sync --extra dev --extra e2e`, then `scripts/e2e.sh` (through jobq:
+  `jobq -t 15 <label> -- scripts/e2e.sh`). They use Playwright's Chromium (`.venv/bin/playwright install chromium`
+  once), or `M17BENCH_E2E_CHANNEL=chrome` for the installed Google Chrome. A new screen adds
+  `tests/e2e/test_<screen>.py` with the `bench`, `prefixed_bench` and `page_at` fixtures (`tests/e2e/conftest.py`).
 - Conventional commits, one logical change each.
 - Docs ship with behaviour: update `docs/features/` or `docs/reference/` in the same change.
