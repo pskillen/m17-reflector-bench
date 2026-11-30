@@ -1,6 +1,6 @@
 # Web view
 
-**Status:** shipped in part: the shell, Live, Library, Recording, Send and Echo screens; Settings follows. The page is `web/` (served by
+**Status:** Shipped: Live, Library, Recording, Send, Echo, Settings. The page is `web/` (served by
 `src/m17bench/server/static.py`), live through the read-only websocket `GET /api/ws`.
 
 The web view is the bench in a browser: which links are up, what is being received right now, and what has just been
@@ -111,6 +111,27 @@ shows its words next to the field it names.
 From the public URL without `http.public_allow_transmit` the switch only turns echo off, and the settings are
 read-only.
 
+**Settings** is the last screen. Operator, limits and capture each save with one `PUT api/settings`, which is
+refused with "disarm first" while sending is armed or a stream is going out; links use the link routes.
+
+- **Operator**: the callsign and the link suffix, and the link callsign as the reflector sees it (`N0CALL` and `C`
+  link as `N0CALL  C`). Saving a new callsign or suffix relinks every running link; Live's link cards show the link
+  callsign in use.
+- **Links**: each link's id, host and port, module, state, and switches for enabled, capture and the listen fallback
+  (`lstn_fallback`); Edit (the module), Start or Stop, and Remove (asks first). **Add a link** takes a host, a port
+  (17000 unless changed) and a module; there is no default reflector or module.
+- **Limits**: how long arming lasts by default (1-240 minutes) and the longest send (1-120 s). Lowering the longest
+  send below echo's longest stream lowers echo's too, and the screen says so. The fixed limits (spacing, duty cycle,
+  sends an hour, the quiet and busy waits) are listed read-only, a line each.
+- **Capture**: the sources to record (empty: every source), how many days to keep recordings and the most gigabytes
+  to keep (empty: no limit). **Prune now** first asks the daemon which recordings the limits would delete (a dry run),
+  then deletes them only when confirmed.
+- **Decoders**: what `status.decoders` found, with versions and paths, and why a missing one is missing.
+- **Access**: the pairing link and its QR code behind **Show** ("this link carries your token"); **Rotate the
+  token**, which asks first because every paired browser and script must pair again, this one too (the page shows Not
+  paired until it does); the CA certificate download when the daemon serves HTTPS; the public URL, if set, and whether
+  sending from it is on. The listener (`http`) is shown but changes only in the config file.
+
 Recordings can hold other people's callsigns and voices: the page offers no sharing link and keeps nothing about a
 recording in browser storage; its files are served `Cache-Control: no-store`.
 
@@ -169,7 +190,10 @@ desktop widths. The same page is also tested as the owner publishes it: `tests/e
 in for the reverse proxy (it serves the bench's app at `https://m17.example.test:<port>/m17/` over HTTPS, strips
 `/m17` and adds the proxy headers; Chromium maps the made-up name to 127.0.0.1), and the test checks that every
 request stays under `/m17/`, the cookie is `Secure` on that path, sending is off, Stop still works, and a recording's
-audio loads from under `/m17/`. Failures
+audio loads from under `/m17/`. The Echo and Settings screens have their own tests: an armed echo of a suffixed
+operator call reaching the fake marked `ECHO <call>`; a new link suffix relinking (the fake sees `LSTN` under the new
+link callsign) and showing on Live's card; a link added on module R and removed; and a token rotation leaving the page
+Not paired until it pairs again. Failures
 leave a screenshot and a Playwright trace in `test-results/`.
 
 See also: [HTTP API](../../reference/api.md#the-web-view-and-the-live-socket), [daemon](../daemon/README.md).
