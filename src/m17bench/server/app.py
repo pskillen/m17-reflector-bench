@@ -2,28 +2,37 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
+import tempfile
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from io import BytesIO
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import segno
-from fastapi import FastAPI, Query, Request
+from fastapi import FastAPI, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from m17bench import tls as bench_tls
+from m17bench.codec.base import FRAME_BYTES, CodecError, Encoder
+from m17bench.codec.compare import compare_decoders
+from m17bench.codec.wavio import wav_bytes
 from m17bench.daemon import EVENT_TYPES, Daemon, DaemonError, Subscription
 from m17bench.secret import SecretError, TokenSource, rotate_token
-from m17bench.server.auth import AuthMiddleware
-from m17bench.server.runtime import pairing_url
+from m17bench.server.auth import AuthMiddleware, public_refusal
+from m17bench.server.runtime import pairing_url, public_pairing_url
+from m17bench.server.static import create_router, import_map_hash, web_dir
+from m17bench.store.clips import MAX_UPLOAD, Clip, ClipError, ClipStore
 from m17bench.store.paths import PathError, inside
+from m17bench.store.recordings import frame_detail, load_stream
+from m17bench.streams.compare import Side, compare
 from m17bench.tx.guard import Refusal
 from m17bench.version import __version__
 
@@ -38,6 +47,7 @@ FILE_TYPES = {
     ".c2": "application/octet-stream",
 }
 _FILE_NAME_RE = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}")
+CLIP_SUFFIXES = (".wav", ".c2", ".bin")
 
 
 # -- models -------------------------------------------------------------------------------------------------------
@@ -92,6 +102,7 @@ class LinkOut(BaseModel):
     status: LinkStatusOut | None
     error: str | None
     active_streams: list[ActiveStream]
+    last_packet_age_s: float | None = Field(None, description="seconds since the last datagram from the reflector")
 
 
 class LinkIn(BaseModel):
@@ -227,6 +238,78 @@ class EchoOut(BaseModel):
     recent: list[dict[str, Any]] = Field([], description="the last ten echo outcomes, newest first")
 
 
+class CaptureSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    only_sources: list[str] | None = Field(None, description="record only these sources; empty: every source")
+    retention_days: StrictInt | None = Field(None, description="delete recordings older than this; null: keep them")
+    max_gb: StrictInt | StrictFloat | None = Field(
+        None, description="delete the oldest recordings above this size; null: no limit"
+    )
+
+
+class TxSettingsIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    arm_minutes: StrictInt | StrictFloat | None = Field(None, description="how long arming lasts by default, 1 to 240")
+    max_stream_s: StrictInt | StrictFloat | None = Field(None, description="the longest stream sent, 1 to 120 seconds")
+
+
+class TxSettingsOut(BaseModel):
+    arm_minutes: float
+    max_stream_s: float
+    public_ok: list[str] = Field(description="public reflectors sending was armed for (grows only by arming)")
+
+
+class LimitsOut(BaseModel):
+    """The fixed transmit limits (constants, not settings)."""
+
+    spacing_s: float
+    duty_fraction: float
+    duty_window_s: float
+    max_per_hour: int
+    busy_quiet_s: float
+    busy_wait_s: float
+
+
+class HttpOut(BaseModel):
+    """The listener, as it runs (read-only: change it in the config file and restart)."""
+
+    bind: str
+    port: int | None
+    tls: bool
+    public_url: str | None
+    public_allow_transmit: bool
+
+
+class SettingsIn(BaseModel):
+    """Settings changes; only the fields given change. Refused (409) while sending is armed or a stream is going out."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    operator_callsign: str | None = Field(None, description="your callsign; a change relinks every running link")
+    link_suffix: str | None = Field(None, description="one M17 character after the padded callsign when linking")
+    capture: CaptureSettings | None = None
+    tx: TxSettingsIn | None = None
+
+
+class SettingsOut(BaseModel):
+    operator_callsign: str | None
+    link_suffix: str
+    capture: CaptureSettings
+    tx: TxSettingsOut
+    limits: LimitsOut
+    http: HttpOut
+    notes: list[str] = Field([], description="what the change did besides itself (an echo setting lowered)")
+
+
+class AccessOut(BaseModel):
+    public: bool = Field(description="the request came through the public URL")
+    transmit: bool = Field(
+        description="this request may arm and send (false only publicly without public_allow_transmit)"
+    )
+
+
 class StatusOut(BaseModel):
     version: str
     operator_callsign: str | None
@@ -236,6 +319,7 @@ class StatusOut(BaseModel):
     recordings: int
     tx: TxStateOut
     echo: EchoOut
+    access: AccessOut
 
 
 class Card(BaseModel):
@@ -260,6 +344,76 @@ class RecordingList(BaseModel):
     offset: int
     limit: int
     recordings: list[Card]
+
+
+class FrameOut(BaseModel):
+    index: int = Field(description="the packet's place in arrival order")
+    fn: int = Field(description="frame number, end bit cleared")
+    cls: str = Field(description="ok, wrap, gap, repeat, conflict, late, crc_fail, trailer, auth or sig")
+    slot: int | None = Field(description="unwrapped frame index; null for trailers, auth and sig")
+    missing: list[int] = Field(description="the frame numbers a gap skipped")
+    t_ms: float = Field(description="arrival after the first packet, in milliseconds")
+    payload: str = Field(description="the 16-byte payload in hex")
+    lsd_change: bool
+    lsd_change_illegal: bool
+
+
+class LsdOut(BaseModel):
+    index: int = Field(description="the packet that carried this LSD first")
+    dst: str
+    src: str
+    type: dict[str, Any]
+    meta: dict[str, Any]
+
+
+class FramesOut(BaseModel):
+    frames: list[FrameOut]
+    lsd: list[LsdOut] = Field(description="the first LSD and every change")
+
+
+class ClipOut(BaseModel):
+    """A clip card (docs/features/clips/README.md); every field is passed through."""
+
+    model_config = ConfigDict(extra="allow")
+
+    id: str
+    name: str
+    kind: str = Field(description="wav | c2 | payload | recording | builtin")
+    source: str
+    frames: int
+    duration_s: float
+    added_utc: str | None = None
+
+
+class ClipList(BaseModel):
+    clips: list[ClipOut] = Field(description="the built-ins first, then stored clips, newest first")
+
+
+class FromRecordingIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    recording: str
+    gaps: str = Field("skip", description="skip | silence: what a missing frame becomes")
+
+
+class CompareIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    a: str = Field(description="a recording id (or rec:ID), builtin:NAME, or a clip id (or 8+ digit prefix)")
+    b: str | None = Field(None, description="the other side, as for a; give b, decoders, or both")
+    align: Literal["fn", "auto"] = Field("fn", description="pair by frame number, or find the offset first")
+    include_trailers: bool = Field(False, description="append a recording's trailer frames after its last slot")
+    decoders: bool = Field(False, description="also decode a with every decoder found and compare the audio")
+    payloads: bool = Field(False, description="give each frame's two payloads in hex as well")
+
+
+class CompareOut(BaseModel):
+    """``frames`` is the compare result (report.md#compare), ``decoders`` the decoder check; each only when asked."""
+
+    model_config = ConfigDict(extra="allow")
+
+    frames: dict[str, Any] | None = None
+    decoders: dict[str, Any] | None = None
 
 
 class PairOut(BaseModel):
@@ -327,8 +481,39 @@ def _folder(daemon: Daemon, rec_id: str) -> Path:
         raise DaemonError("no such recording", 404) from None
 
 
+def _upload_name(name: str) -> str:
+    """A safe file name for an upload, keeping its stem (the clip's name) and suffix. Raises ``DaemonError`` (400)."""
+    base = re.sub(r"[^A-Za-z0-9._ -]+", "_", Path(name.replace("\\", "/")).name).strip(" .")[:120]
+    suffix = Path(base).suffix.lower()
+    if suffix not in CLIP_SUFFIXES or not Path(base).stem:
+        raise DaemonError(f"{name or 'the file'}: expected a .wav, .c2 or .bin file", 400)
+    return base
+
+
 def _sse(event: dict) -> str:
     return f"event: {event['type']}\ndata: {json.dumps(event)}\n\n"
+
+
+def _event_types(types: str | None) -> set[str] | None:
+    """``?types=a,b`` as a set (None: every type). Raises ``DaemonError`` (400) on an unknown type."""
+    if not types:
+        return None
+    wanted = {t.strip() for t in types.split(",") if t.strip()}
+    unknown = wanted - EVENT_TYPES
+    if unknown:
+        raise DaemonError(f"unknown event types: {', '.join(sorted(unknown))}", 400)
+    return wanted
+
+
+async def _drain(websocket: WebSocket, sub: Subscription) -> None:
+    """Read and drop what the page sends, until it disconnects; then end ``sub`` so the sender stops too."""
+    try:
+        while True:
+            message = await websocket.receive()
+            if message["type"] == "websocket.disconnect":
+                return
+    finally:
+        sub.close()
 
 
 async def _event_stream(sub: Subscription) -> AsyncIterator[str]:
@@ -355,9 +540,12 @@ def create_app(
     manage: bool = True,
     tls: bool = False,
     port: int | None = None,
+    public_url: str | None = None,
+    public_transmit: bool = False,
 ) -> FastAPI:
     """The API for ``daemon``. With ``manage`` the app's lifespan starts and stops the daemon. ``bind``, ``port`` and
-    ``tls`` describe the listener, for the Host check and the pairing link."""
+    ``tls`` describe the listener, for the Host check and the pairing link. ``public_url`` (normalised) is the URL a
+    reverse proxy publishes it under; ``public_transmit`` lets requests from there arm and send (``server.auth``)."""
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -380,7 +568,16 @@ def create_app(
     )
     app.state.daemon = daemon
     app.state.bind, app.state.port, app.state.tls = bind, port, tls
-    app.add_middleware(AuthMiddleware, bind=bind, tokens=tokens or TokenSource(daemon.data_dir), port=port)
+    root = web_dir()
+    app.add_middleware(
+        AuthMiddleware,
+        bind=bind,
+        tokens=tokens or TokenSource(daemon.data_dir),
+        port=port,
+        public_url=public_url,
+        public_transmit=public_transmit,
+        script_hash=import_map_hash(root),
+    )
 
     @app.exception_handler(DaemonError)
     async def daemon_error(request: Request, exc: DaemonError) -> JSONResponse:
@@ -408,24 +605,44 @@ def create_app(
         log.exception("unhandled error on %s %s", request.method, request.url.path)
         return _error("internal error; see the daemon's log", 500)
 
+    def _no_transmit(request: Request) -> bool:
+        """The request came through the public URL, and arming and sending are off there."""
+        return request.state.m17bench_public and not public_transmit
+
+    def _links_locked(request: Request) -> bool:
+        """A request that may not transmit, at a time when a change to the links could put something on air."""
+        return _no_transmit(request) and (daemon.tx_state()["armed"] or daemon.sending())
+
+    def _locked() -> JSONResponse:
+        return public_refusal(
+            "public_transmit", "sending is armed, and the public URL cannot add, change or start links then"
+        )
+
     # -- status and links -----------------------------------------------------------------------------------------
 
+    def _status(public: bool) -> dict:
+        return {**daemon.status(), "access": {"public": public, "transmit": not (public and not public_transmit)}}
+
     @app.get("/api/status", response_model=StatusOut, responses=ERRORS)
-    async def status() -> dict:
-        return daemon.status()
+    async def status(request: Request) -> dict:
+        return _status(request.state.m17bench_public)
 
     @app.get("/api/links", response_model=list[LinkOut], responses=ERRORS)
     async def list_links() -> list[dict]:
         return daemon.links()
 
     @app.post("/api/links", response_model=LinkOut, status_code=201, responses=ERRORS)
-    async def add_link(body: LinkIn) -> dict:
+    async def add_link(body: LinkIn, request: Request) -> Any:
+        if _links_locked(request):
+            return _locked()
         link = body.model_dump()
         link["id"] = link["id"] or _default_link_id(body.host, body.module)
         return await daemon.add_link(link)
 
     @app.put("/api/links/{link_id}", response_model=LinkOut, responses=ERRORS)
-    async def change_link(link_id: str, body: LinkChange) -> dict:
+    async def change_link(link_id: str, body: LinkChange, request: Request) -> Any:
+        if _links_locked(request):
+            return _locked()
         return await daemon.update_link(link_id, body.model_dump(exclude_none=True))
 
     @app.delete("/api/links/{link_id}", status_code=204, responses=ERRORS)
@@ -434,7 +651,9 @@ def create_app(
         return Response(status_code=204)
 
     @app.post("/api/links/{link_id}/up", response_model=LinkOut, responses=ERRORS)
-    async def link_up(link_id: str) -> dict:
+    async def link_up(link_id: str, request: Request) -> Any:
+        if _links_locked(request):
+            return _locked()
         return await daemon.link_up(link_id)
 
     @app.post("/api/links/{link_id}/down", response_model=LinkOut, responses=ERRORS)
@@ -442,7 +661,12 @@ def create_app(
         return await daemon.link_down(link_id)
 
     @app.put("/api/links/{link_id}/capture", response_model=LinkOut, responses=ERRORS)
-    async def link_capture(link_id: str, body: CaptureIn) -> dict:
+    async def link_capture(link_id: str, body: CaptureIn, request: Request) -> Any:
+        if _links_locked(request):
+            # Saving capture also starts an enabled link that is down.
+            runtime = daemon.get(link_id)
+            if runtime.cfg_entry["enabled"] and not runtime.running:
+                return _locked()
         return await daemon.set_capture(link_id, body.on)
 
     # -- sending --------------------------------------------------------------------------------------------------
@@ -473,8 +697,158 @@ def create_app(
         )
 
     @app.put("/api/echo", response_model=EchoOut, responses=ERRORS)
-    async def change_echo(body: EchoIn) -> dict:
-        return await daemon.update_echo(body.model_dump(exclude_unset=True))
+    async def change_echo(body: EchoIn, request: Request) -> Any:
+        changes = body.model_dump(exclude_unset=True)
+        # Turning echo off is the one change that cannot lead to a send.
+        if _no_transmit(request) and not (set(changes) == {"enabled"} and changes["enabled"] is False):
+            return public_refusal("public_transmit")
+        return await daemon.update_echo(changes)
+
+    # -- settings -------------------------------------------------------------------------------------------------
+
+    def _settings() -> dict:
+        http = {
+            "bind": app.state.bind,
+            "port": app.state.port,
+            "tls": app.state.tls,
+            "public_url": public_url,
+            "public_allow_transmit": public_transmit,
+        }
+        return {**daemon.settings(), "http": http}
+
+    @app.get("/api/settings", response_model=SettingsOut, responses=ERRORS)
+    async def get_settings() -> dict:
+        return _settings()
+
+    @app.put("/api/settings", response_model=SettingsOut, responses=ERRORS)
+    async def change_settings(body: SettingsIn) -> dict:
+        changed = await daemon.update_settings(body.model_dump(exclude_unset=True))
+        return {**_settings(), "notes": changed["notes"]}
+
+    # -- clips ----------------------------------------------------------------------------------------------------
+    # Storing or hearing a clip sends nothing: these are all ``web`` routes on the public URL.
+
+    def _clips() -> ClipStore:
+        return ClipStore(daemon.data_dir)
+
+    def _store_upload(data: bytes, name: str) -> Clip:
+        encoder = next((d for d in daemon.decoders if isinstance(d, Encoder)), None)
+        with tempfile.TemporaryDirectory(prefix=".upload-", dir=daemon.data_dir) as folder:
+            path = Path(folder) / name
+            path.write_bytes(data)
+            return _clips().add_file(path, encoder=encoder)
+
+    @app.get("/api/clips", response_model=ClipList, responses=ERRORS)
+    async def list_clips() -> dict:
+        return {"clips": await asyncio.to_thread(_clips().list)}
+
+    @app.post(
+        "/api/clips",
+        response_model=ClipOut,
+        status_code=201,
+        responses={**ERRORS, 413: {"model": ApiError}},
+        openapi_extra={"requestBody": {"content": {"application/octet-stream": {}}, "required": True}},
+    )
+    async def upload_clip(request: Request, name: str = Query(description="the file's name: .wav, .c2 or .bin")) -> Any:
+        """The raw file as the body. A WAV is encoded with the first encoder found."""
+        file_name = _upload_name(name)
+        too_big = _error(f"{file_name}: over the {MAX_UPLOAD // (1024 * 1024)} MB limit", 413)
+        try:
+            if int(request.headers.get("content-length") or 0) > MAX_UPLOAD:
+                return too_big
+        except ValueError:
+            raise DaemonError("the Content-Length header is not a number", 400) from None
+        chunks, size = [], 0
+        async for chunk in request.stream():
+            size += len(chunk)
+            if size > MAX_UPLOAD:
+                return too_big
+            chunks.append(chunk)
+        if not size:
+            raise DaemonError(f"{file_name}: the file is empty", 400)
+        daemon.data_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            clip = await asyncio.to_thread(_store_upload, b"".join(chunks), file_name)
+        except ClipError as exc:
+            raise DaemonError(str(exc), 400) from None
+        return clip.card
+
+    @app.post("/api/clips/from-recording", response_model=ClipOut, status_code=201, responses=ERRORS)
+    async def clip_from_recording(body: FromRecordingIn) -> dict:
+        _folder(daemon, body.recording)
+        try:
+            clip = await asyncio.to_thread(_clips().add_recording, body.recording, daemon.store, gaps=body.gaps)
+        except ClipError as exc:
+            raise DaemonError(str(exc), 400) from None
+        return clip.card
+
+    @app.get("/api/clips/{clip}/preview.wav", responses={**ERRORS, 200: {"content": {"audio/wav": {}}}})
+    async def preview_clip(clip: str, decoder: str | None = None) -> Response:
+        """The clip decoded to 8 kHz audio by the first decoder found, or the one named."""
+        try:
+            found = await asyncio.to_thread(_clips().resolve, clip, daemon.store)
+        except ClipError as exc:
+            raise DaemonError(str(exc), 404) from None
+        decoders = [d for d in daemon.decoders if decoder is None or d.name == decoder]
+        if not decoders:
+            words = f"decoder {decoder!r} not found" if decoder else "no decoder found"
+            raise DaemonError(f"{words}: a preview needs the c2fx CLI or libcodec2 (see `m17bench decoders`)", 409)
+        frames = [half for p in found.payloads for half in (p[:FRAME_BYTES], p[FRAME_BYTES:])]
+        try:
+            pcm = await asyncio.to_thread(decoders[0].decode_frames, frames)
+        except CodecError as exc:
+            raise DaemonError(f"the {decoders[0].name} decoder failed: {exc}", 503) from None
+        return Response(wav_bytes(pcm), media_type="audio/wav", headers={"Cache-Control": "no-store"})
+
+    # -- compare --------------------------------------------------------------------------------------------------
+    # Reading and comparing sends nothing: a ``web`` route on the public URL. Sides are ids, never paths.
+
+    def _side(spec: str) -> Side:
+        spec = (spec or "").strip()
+        rec_id = spec.removeprefix("rec:")
+        try:
+            folder = daemon.store.path_of(rec_id)
+        except KeyError:
+            folder = None
+        if folder is not None:
+            try:
+                return Side(rec_id, stream=load_stream(folder))
+            except (OSError, ValueError) as exc:
+                raise DaemonError(f"recording {rec_id} cannot be read: {exc}", 400) from None
+        if spec.startswith("rec:"):
+            raise DaemonError("no such recording", 404)
+        try:
+            clip = _clips().resolve(spec, daemon.store)
+        except ClipError:
+            raise DaemonError("no such recording or clip", 404) from None
+        return Side(spec, frames=[half for p in clip.payloads for half in (p[:FRAME_BYTES], p[FRAME_BYTES:])])
+
+    def _compare(body: CompareIn) -> dict:
+        a = _side(body.a)
+        b = _side(body.b) if body.b is not None else None
+        out: dict[str, Any] = {}
+        if b is not None:
+            try:
+                pairs_a = a.payloads(include_trailers=body.include_trailers)
+                pairs_b = b.payloads(include_trailers=body.include_trailers)
+            except ValueError as exc:
+                raise DaemonError(str(exc), 400) from None
+            out["frames"] = compare(pairs_a, pairs_b, align=body.align, payloads=body.payloads)
+        if body.decoders:
+            try:
+                out["decoders"] = compare_decoders(a.codec_frames(), daemon.decoders)
+            except ValueError as exc:
+                raise DaemonError(f"{exc} (see `m17bench decoders`)", 409) from None
+            except CodecError as exc:
+                raise DaemonError(f"a decoder failed: {exc}", 503) from None
+        return out
+
+    @app.post("/api/compare", response_model=CompareOut, response_model_exclude_none=True, responses=ERRORS)
+    async def compare_sides(body: CompareIn) -> dict:
+        """Compare two sides frame by frame, and/or what each decoder makes of side a."""
+        if body.b is None and not body.decoders:
+            raise DaemonError("give b, or decoders: true", 400)
+        return await asyncio.to_thread(_compare, body)
 
     # -- recordings -----------------------------------------------------------------------------------------------
 
@@ -483,11 +857,15 @@ def create_app(
         since: str | None = None,
         src: str | None = None,
         issues: bool | None = None,
+        link: str | None = None,
+        ours: bool | None = None,
+        label: str | None = None,
         limit: int = Query(100, ge=1, le=MAX_LIMIT),
         offset: int = Query(0, ge=0),
     ) -> dict:
-        cards = daemon.store.list(since=since, src=src, issues=issues)
-        return {"total": len(cards), "offset": offset, "limit": limit, "recordings": cards[offset : offset + limit]}
+        cards = daemon.store.list(since=since, src=src, issues=issues, link=link, ours=ours, label=label)
+        page = [daemon.store.with_counts(card) for card in cards[offset : offset + limit]]
+        return {"total": len(cards), "offset": offset, "limit": limit, "recordings": page}
 
     @app.post("/api/recordings/prune", response_model=PruneOut, responses=ERRORS)
     async def prune_recordings(body: PruneIn | None = None) -> dict:
@@ -519,6 +897,10 @@ def create_app(
             raise StarletteHTTPException(404)
         return FileResponse(path, media_type=FILE_TYPES[suffix], headers={"Cache-Control": "no-store"})
 
+    @app.get("/api/recordings/{rec_id}/frames", response_model=FramesOut, responses=ERRORS)
+    async def get_frames(rec_id: str) -> dict:
+        return await asyncio.to_thread(frame_detail, _folder(daemon, rec_id))
+
     @app.patch("/api/recordings/{rec_id}", response_model=Card, responses=ERRORS)
     async def patch_recording(rec_id: str, body: RecordingPatch) -> dict:
         _folder(daemon, rec_id)
@@ -534,6 +916,8 @@ def create_app(
     # The workbench's routes_system.py (commit b0ceac0) in the bench's words: the CA certificate, never a key.
 
     def _pairing_url(request: Request) -> str:
+        if public_url is not None:
+            return public_pairing_url(public_url, request.state.m17bench_token)
         port = app.state.port if app.state.port is not None else request.url.port
         return pairing_url(app.state.bind, port, request.state.m17bench_token, tls=app.state.tls)
 
@@ -598,13 +982,7 @@ def create_app(
 
     @app.get("/api/events", responses={**ERRORS, 200: {"content": {"text/event-stream": {}}}})
     async def events(types: str | None = None) -> StreamingResponse:
-        wanted = None
-        if types:
-            wanted = {t.strip() for t in types.split(",") if t.strip()}
-            unknown = wanted - EVENT_TYPES
-            if unknown:
-                raise DaemonError(f"unknown event types: {', '.join(sorted(unknown))}", 400)
-        sub = daemon.events.subscribe(wanted)
+        sub = daemon.events.subscribe(_event_types(types))
         assert isinstance(sub, Subscription)
         return StreamingResponse(
             _event_stream(sub),
@@ -612,4 +990,36 @@ def create_app(
             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
         )
 
+    @app.websocket("/api/ws")
+    async def live_socket(websocket: WebSocket) -> None:
+        """Read-only: ``hello`` with the status, then every event, and a keep-alive; what the page sends is ignored."""
+        try:
+            wanted = _event_types(websocket.query_params.get("types"))
+        except DaemonError:
+            await websocket.close(code=1008)
+            return
+        sub = daemon.events.subscribe(wanted)
+        assert isinstance(sub, Subscription)
+        try:
+            await websocket.accept()
+            await websocket.send_json({"type": "hello", "status": _status(websocket.state.m17bench_public)})
+            reader = asyncio.create_task(_drain(websocket, sub))
+            try:
+                while True:
+                    try:
+                        event = await sub.get(KEEPALIVE_S)
+                    except StopAsyncIteration:
+                        break
+                    await websocket.send_json({"type": "keepalive"} if event is None else event)
+            finally:
+                gone = reader.done()  # the page went away: the reader ended the subscription
+                reader.cancel()
+            if not gone:
+                await websocket.close(code=1001)  # the server is stopping
+        except (WebSocketDisconnect, RuntimeError):
+            pass  # the page went away mid-send
+        finally:
+            sub.close()
+
+    app.include_router(create_router(root))
     return app

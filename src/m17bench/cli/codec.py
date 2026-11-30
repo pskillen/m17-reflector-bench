@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import sys
-from dataclasses import dataclass
 from pathlib import Path
 
 from m17bench.cli._common import (
@@ -20,11 +19,10 @@ from m17bench.cli._common import (
 )
 from m17bench.codec import CodecError, available, describe, make_derive, write_wav
 from m17bench.codec.base import FRAME_BYTES
+from m17bench.codec.compare import compare_decoders
 from m17bench.store.importers import M17sImportError, read_m17s
 from m17bench.store.recordings import RecordingStore, load_stream
-from m17bench.streams.analysis import IN_SEQUENCE, classify_packets, codec_frames
-from m17bench.streams.assembler import Stream
-from m17bench.streams.compare import compare
+from m17bench.streams.compare import Side, compare
 
 PAYLOAD_BYTES = 2 * FRAME_BYTES
 C2_HEADER = bytes.fromhex("c0dec201020000")  # the optional header c2fx_dec skips
@@ -42,9 +40,14 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     add_data_arg(p)
     p.set_defaults(func=_run(cmd_decode))
 
-    p = subparsers.add_parser("compare", help="compare two streams frame by frame (exit 1 when they differ)")
+    p = subparsers.add_parser(
+        "compare", help="compare two streams frame by frame (exit 1 when they differ), or two decoders on one"
+    )
     p.add_argument("a", metavar="A", help="a recording id or folder, an .m17s, a .c2 or a .bin file")
-    p.add_argument("b", metavar="B")
+    p.add_argument("b", metavar="B", nargs="?", help="the other side (leave out with --decoders)")
+    p.add_argument(
+        "--decoders", action="store_true", help="decode A with every decoder found and say how far apart they are"
+    )
     p.add_argument("--align", choices=("fn", "auto"), default="fn", help="pair by frame number, or find the offset")
     p.add_argument("--include-trailers", action="store_true", help="append trailer frames after the last slot")
     add_data_arg(p)
@@ -71,36 +74,6 @@ def _run(func):
 
 
 # -- sides ------------------------------------------------------------------------------------------------------------
-
-
-@dataclass
-class Side:
-    """What a command argument names: a stream (recordings, ``.m17s``) or bare codec frames (``.c2``, ``.bin``)."""
-
-    name: str
-    stream: Stream | None = None
-    frames: list[bytes] | None = None  # 8-byte codec frames
-
-    def codec_frames(self) -> list[bytes | None]:
-        return codec_frames(self.stream) if self.stream is not None else list(self.frames or [])
-
-    def payloads(self, *, include_trailers: bool = False) -> list[tuple[int, bytes]]:
-        if self.stream is None:
-            frames = self.frames or []
-            if len(frames) % 2:
-                raise CliError(f"{self.name}: an odd number of codec frames cannot pair into stream payloads")
-            return [(i // 2, frames[i] + frames[i + 1]) for i in range(0, len(frames), 2)]
-        pairs: list[tuple[int, bytes]] = []
-        trailers: list[bytes] = []
-        for pc in classify_packets(self.stream):
-            payload = self.stream.packets[pc.index].packet.payload
-            if pc.cls in IN_SEQUENCE:
-                pairs.append((pc.slot, payload))
-            elif pc.cls == "trailer" and include_trailers:
-                trailers.append(payload)
-        last = max((slot for slot, _ in pairs), default=-1)
-        pairs.extend((last + 1 + i, payload) for i, payload in enumerate(trailers))
-        return pairs
 
 
 def _split(data: bytes, size: int, name: str) -> list[bytes]:
@@ -171,9 +144,18 @@ def cmd_decode(args: argparse.Namespace) -> int:
 
 
 def cmd_compare(args: argparse.Namespace) -> int:
+    if args.decoders:
+        if args.b is not None:
+            raise CliError("give B or --decoders, not both")
+        return _compare_decoders(args)
+    if args.b is None:
+        raise CliError("compare needs B, or --decoders to check the decoders on A")
     store = RecordingStore(data_dir_of(args))
-    a = load_side(args.a, store).payloads(include_trailers=args.include_trailers)
-    b = load_side(args.b, store).payloads(include_trailers=args.include_trailers)
+    try:
+        a = load_side(args.a, store).payloads(include_trailers=args.include_trailers)
+        b = load_side(args.b, store).payloads(include_trailers=args.include_trailers)
+    except ValueError as exc:
+        raise CliError(str(exc)) from None
     result = compare(a, b, align=args.align)
     if args.json:
         emit_json(result)
@@ -184,6 +166,25 @@ def cmd_compare(args: argparse.Namespace) -> int:
             f" offset {result['offset']}, first mismatch {result['first_mismatch']}"
         )
     return EXIT_OK if result["whole"] else EXIT_NEGATIVE
+
+
+def _compare_decoders(args: argparse.Namespace) -> int:
+    config = config_of(args)
+    side = load_side(args.a, RecordingStore(data_dir_of(args, config)))
+    try:
+        result = compare_decoders(side.codec_frames(), available(config))
+    except (ValueError, CodecError) as exc:
+        raise CliError(f"{exc} (see `m17bench decoders`)" if isinstance(exc, ValueError) else str(exc)) from None
+    if args.json:
+        emit_json(result)
+    else:
+        for pair in result["pairs"]:
+            snr = "identical" if pair["snr_db"] is None else f"SNR {pair['snr_db']} dB"
+            print(
+                f"{pair['a']} vs {pair['b']}: {pair['samples']} samples, max {pair['max_abs']},"
+                f" RMS {pair['rms']}, {snr}"
+            )
+    return EXIT_OK
 
 
 def cmd_reanalyse(args: argparse.Namespace) -> int:

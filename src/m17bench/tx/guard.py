@@ -17,9 +17,8 @@ from enum import StrEnum
 from typing import Any
 
 from m17bench.config import default_tx
-from m17bench.links.client import _CALLSIGN_RE
 from m17bench.netaddr import is_lan_or_loopback
-from m17bench.protocol.address import AddressError, encode_callsign
+from m17bench.protocol.address import CLIENT_CALLSIGN_RE, AddressError, encode_callsign
 from m17bench.protocol.packets import PACKET_MAGIC, STREAM_LEN, STREAM_MAGIC, PacketError, StreamPacket
 
 FRAME_S = 0.04
@@ -170,7 +169,7 @@ class Guard:
         if raw is None or not str(raw).strip():
             raise Refusal("no_callsign", "no callsign is set: set operator_callsign in config, or give one per send")
         call = str(raw).strip().upper()
-        if not _CALLSIGN_RE.fullmatch(call):
+        if not CLIENT_CALLSIGN_RE.fullmatch(call):
             raise Refusal("bad_callsign", f"{raw!r} is not a callsign a reflector accepts: fix the callsign")
         try:
             encode_callsign(call)

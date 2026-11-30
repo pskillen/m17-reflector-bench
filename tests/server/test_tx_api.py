@@ -228,7 +228,7 @@ def test_every_api_route_needs_the_token_and_cookie_writes_need_origin(fake_refl
                     r = await anon.request(method, path)
                     assert r.status_code == 401, (method, path)
                 r = await anon.get("/", params={"t": bench.token})
-                assert r.status_code == 200 and "mb" in anon.cookies
+                assert r.status_code == 200 and "m17bench" in anon.cookies
                 for method, path in routes:
                     if method != "GET":
                         r = await anon.request(method, path)
@@ -244,7 +244,7 @@ def test_a_cookie_paired_arm_needs_origin(fake_reflector, tmp_path: Path) -> Non
             for path in ("/api/tx/arm", "/api/tx/disarm", "/api/tx/stop"):
                 assert (await anon.post(path)).status_code == 401, path
             r = await anon.get("/", params={"t": bench.token})
-            assert r.status_code == 200 and "mb" in anon.cookies
+            assert r.status_code == 200 and "m17bench" in anon.cookies
             r = await anon.post("/api/tx/arm")
             assert r.status_code == 403 and r.json() == {"error": "Origin must match Host"}
             for path in ("/api/tx/disarm", "/api/tx/stop"):

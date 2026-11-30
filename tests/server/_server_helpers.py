@@ -34,3 +34,34 @@ def write_config(path: Path, data: Path, host: str, port: int, **link) -> Path:
     }
     path.write_text(json.dumps(raw), encoding="utf-8")
     return path
+
+
+def app_routes(tmp_path: Path) -> set[tuple[str, str]]:
+    """Every route ``create_app`` serves, read from ``app.routes`` (API, static and WebSocket routes, the OpenAPI
+    document): ``(METHOD, path)``, with ``"WS"`` as the method of a WebSocket. HEAD, which Starlette adds to GETs, is
+    left out."""
+    from fastapi.routing import APIRoute, APIWebSocketRoute
+    from starlette.routing import Route
+
+    from m17bench.config import load_config
+    from m17bench.daemon import Daemon
+    from m17bench.server.app import create_app
+
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    config = write_config(tmp_path / "routes-config.json", tmp_path / "routes-data", "127.0.0.1", 9)
+    app = create_app(Daemon(load_config(config), config_path=None, decoders=[]), manage=False)
+    routes: set[tuple[str, str]] = set()
+
+    def walk(found: list, prefix: str) -> None:
+        for route in found:
+            if isinstance(route, APIWebSocketRoute):
+                routes.add(("WS", prefix + route.path))
+            elif isinstance(route, APIRoute | Route):
+                routes.update((method, prefix + route.path) for method in route.methods or () if method != "HEAD")
+            elif hasattr(route, "original_router"):  # FastAPI keeps an included router as one entry
+                walk(route.original_router.routes, prefix + route.include_context.prefix)
+            else:
+                raise AssertionError(f"an unknown kind of route: {route!r}")
+
+    walk(app.routes, "")
+    return routes

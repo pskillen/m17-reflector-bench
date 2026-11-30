@@ -12,7 +12,8 @@ from pathlib import Path
 
 import httpx
 import pytest
-from server._server_helpers import datagrams, wait_until, write_config
+from server._server_helpers import app_routes, datagrams, wait_until, write_config
+from streams._streams_helpers import clean, make_stream
 
 from m17bench.cli import build_parser
 from m17bench.cli._common import CliError
@@ -95,7 +96,7 @@ def test_auth_host_origin_and_pairing(fake_reflector, tmp_path: Path) -> None:
             r = await anon.get("/api/status", headers={"Authorization": "Bearer " + "0" * 32})
             assert r.status_code == 401
             r = await anon.get("/", params={"t": bench.token})
-            assert r.status_code == 200 and "mb" in anon.cookies
+            assert r.status_code == 200 and "m17bench" in anon.cookies
             assert "samesite=strict" in r.headers["set-cookie"].lower()
             r = await anon.get("/api/status")
             assert r.status_code == 200 and r.headers["x-frame-options"] == "DENY"
@@ -114,6 +115,7 @@ def test_status_then_a_stream_is_recorded_and_streamed(fake_reflector, tmp_path:
             status = (await c.get("/api/status")).json()
             [link] = status["links"]
             assert link["id"] == "m17-tst" and link["state"] == "linked" and link["status"]["mode"] == "listen"
+            assert 0 <= link["last_packet_age_s"] < 5
             assert status["operator_callsign"] == "N0CALL" and status["recordings"] == 0
             assert {d["name"] for d in status["decoders"]} == {"c2fx", "libcodec2"}
 
@@ -162,6 +164,57 @@ def test_status_then_a_stream_is_recorded_and_streamed(fake_reflector, tmp_path:
             assert (await c.delete(f"/api/recordings/{rec_id}")).status_code == 204
             assert (await c.get(f"/api/recordings/{rec_id}")).status_code == 404
             assert (await c.get("/api/recordings")).json()["total"] == 0
+
+    run(body())
+
+
+def test_recording_filters_counts_and_frames(fake_reflector, tmp_path: Path) -> None:
+    async def body() -> None:
+        async with serving(fake_reflector(), tmp_path) as bench, bench.client() as c:
+            store = RecordingStore(bench.data)
+            # FN 10 dropped, FN 20 arriving twice: one gap, one repeat.
+            items = [item for item in clean(30) if item[0].frame_number != 10]
+            twice = next(i for i, (p, _) in enumerate(items) if p.frame_number == 20)
+            items.insert(twice + 1, (items[twice][0], items[twice][1] + 3))
+            rough = store.write(make_stream(items), link="m17-tst", module="T")
+            sent = store.write(
+                make_stream([(p, t + 60_000) for p, t in clean(30)]), link="m17-other", module="T", sent_by="s1"
+            )
+            store.label(rough.id, label="Bench test")
+
+            async def ids(**params) -> list[str]:
+                r = await c.get("/api/recordings", params=params)
+                assert r.status_code == 200
+                return [card["id"] for card in r.json()["recordings"]]
+
+            assert await ids() == [sent.id, rough.id]
+            assert await ids(link="m17-tst") == [rough.id]
+            assert await ids(ours="true") == [sent.id]
+            assert await ids(ours="false") == [rough.id]
+            assert await ids(label="bench TEST") == [rough.id]
+            assert await ids(issues="true") == [rough.id]
+            listing = (await c.get("/api/recordings")).json()["recordings"]
+            counts = {card["id"]: card["counts"] for card in listing}
+            assert counts[rough.id]["missing"] == 1 and counts[rough.id]["repeats"] == 1
+            assert counts[sent.id]["missing"] == 0
+
+            r = await c.get(f"/api/recordings/{rough.id}/frames")
+            assert r.status_code == 200
+            detail = r.json()
+            frames = detail["frames"]
+            assert len(frames) == len(items)
+            gap = [f for f in frames if f["cls"] == "gap"]
+            assert [(f["fn"], f["missing"]) for f in gap] == [(11, [10])]
+            assert [f["fn"] for f in frames if f["cls"] == "repeat"] == [20]
+            assert [f["cls"] for f in frames][-1] == "trailer"
+            assert frames[0]["t_ms"] == 0.0 and frames[1]["t_ms"] == 40.0
+            assert frames[0]["payload"] == items[0][0].payload.hex()
+            [lsd] = detail["lsd"]
+            assert lsd["index"] == 0 and lsd["src"] == "N0CALL" and lsd["dst"] == "BROADCAST"
+            assert lsd["type"]["mode"] == "stream" and lsd["meta"]["kind"]
+
+            assert (await c.get("/api/recordings/20990101T000000.000Z-T-0000/frames")).status_code == 404
+            assert (await c.get("/api/recordings/nonsense/frames")).status_code == 404
 
     run(body())
 
@@ -221,6 +274,8 @@ def test_link_routes_and_errors(fake_reflector, tmp_path: Path) -> None:
 
             spec = (await c.get("/api/openapi.json")).json()
             paths = {(m.upper(), p) for p, ops in spec["paths"].items() for m in ops}
+            web = {("GET", "/"), ("GET", "/assets/{path:path}"), ("WS", "/api/ws"), ("GET", "/api/openapi.json")}
+            assert app_routes(tmp_path) == paths | web  # the routes outside the OpenAPI document
             expected = {
                 ("GET", "/api/status"),
                 ("GET", "/api/links"),
@@ -233,10 +288,16 @@ def test_link_routes_and_errors(fake_reflector, tmp_path: Path) -> None:
                 ("GET", "/api/recordings"),
                 ("GET", "/api/recordings/{rec_id}"),
                 ("GET", "/api/recordings/{rec_id}/report"),
+                ("GET", "/api/recordings/{rec_id}/frames"),
                 ("GET", "/api/recordings/{rec_id}/files/{name}"),
                 ("PATCH", "/api/recordings/{rec_id}"),
                 ("DELETE", "/api/recordings/{rec_id}"),
                 ("POST", "/api/recordings/prune"),
+                ("GET", "/api/clips"),
+                ("POST", "/api/clips"),
+                ("POST", "/api/clips/from-recording"),
+                ("GET", "/api/clips/{clip}/preview.wav"),
+                ("POST", "/api/compare"),
                 ("POST", "/api/token/rotate"),
                 ("GET", "/api/pair"),
                 ("GET", "/api/pair.svg"),
@@ -249,6 +310,8 @@ def test_link_routes_and_errors(fake_reflector, tmp_path: Path) -> None:
                 ("POST", "/api/tx/stop"),
                 ("POST", "/api/sends"),
                 ("PUT", "/api/echo"),
+                ("GET", "/api/settings"),
+                ("PUT", "/api/settings"),
             }
             assert paths == expected
             assert (await c.get("/docs")).status_code == 404

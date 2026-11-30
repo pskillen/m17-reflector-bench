@@ -13,6 +13,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from m17bench.store.paths import default_data_dir
 
@@ -36,6 +37,67 @@ def _default_codec() -> dict:
 
 def _default_http() -> dict:
     return {"bind": "127.0.0.1", "port": DEFAULT_HTTP_PORT, "tls": "auto"}
+
+
+_PUBLIC_HOST_RE = re.compile(r"(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]")
+_PUBLIC_SEGMENT_RE = re.compile(r"[A-Za-z0-9_~-][A-Za-z0-9._~-]*")
+
+
+def normalise_public_url(value: Any) -> str | None:
+    """``http.public_url`` as ``https://host[:port]/base/`` (host in lower case, port 443 dropped, one trailing slash),
+    or ``None`` when unset. Raises ``ConfigError``. Only ``https`` and a DNS name with a dot are accepted: an address
+    or ``localhost`` would make a local request look public, or the other way about."""
+    if value is None:
+        return None
+    wrong = ConfigError(
+        "http.public_url must be an https URL with a host name and an optional path, like https://host.example/m17/"
+    )
+    if not isinstance(value, str) or not value.isascii() or any(ch <= " " or ch in "?#@\\%" for ch in value):
+        raise wrong
+    try:
+        parts = urlsplit(value)
+        port = parts.port
+    except ValueError:
+        raise wrong from None
+    host = parts.hostname or ""
+    if parts.scheme != "https" or not _PUBLIC_HOST_RE.fullmatch(host) or host.endswith(".localhost") or port == 0:
+        raise wrong
+    segments = parts.path.removeprefix("/").removesuffix("/")
+    if segments and not all(_PUBLIC_SEGMENT_RE.fullmatch(s) for s in segments.split("/")):
+        raise wrong
+    authority = host if port in (None, 443) else f"{host}:{port}"
+    return f"https://{authority}/" + (f"{segments}/" if segments else "")
+
+
+def normalise_capture(raw: Any) -> dict:
+    """Capture settings with their defaults filled in and every field checked. Raises ``ConfigError``.
+
+    ``only_sources`` a list of callsigns (stored trimmed; empty: every source); ``retention_days`` a whole number,
+    0 or more, or null; ``max_gb`` a number, 0 or more, or null. Unknown fields are kept."""
+    if not isinstance(raw, dict):
+        raise ConfigError("capture must be a JSON object")
+    capture = {**_default_capture(), **raw}
+    sources = capture["only_sources"]
+    if not isinstance(sources, list) or not all(isinstance(s, str) and s.strip() for s in sources):
+        raise ConfigError("capture.only_sources must be a list of callsigns")
+    capture["only_sources"] = list(dict.fromkeys(s.strip() for s in sources))
+    for key in ("retention_days", "max_gb"):
+        value = capture[key]
+        kinds = (int,) if key == "retention_days" else (int, float)
+        if value is not None and (isinstance(value, bool) or not isinstance(value, kinds) or value < 0):
+            what = "a whole number" if key == "retention_days" else "a number"
+            raise ConfigError(f"capture.{key} must be {what}, 0 or more, or null")
+    return capture
+
+
+TX_RANGES = {"arm_minutes": (1, 240), "max_stream_s": (1, 120)}
+
+
+def check_tx_setting(key: str, value: Any) -> None:
+    """Raise ``ConfigError`` unless ``value`` is in range for ``tx.<key>`` (``TX_RANGES``)."""
+    low, high = TX_RANGES[key]
+    if not _number(value) or not low <= value <= high:
+        raise ConfigError(f"tx.{key} must be a number from {low} to {high}")
 
 
 def default_tx() -> dict:
@@ -188,14 +250,10 @@ def load_config(path: Path) -> Config:
     if "data_dir" in raw:
         config.data_dir = Path(_expect(raw, "data_dir", (str,), path)).expanduser()
     if "capture" in raw:
-        config.capture = {**_default_capture(), **_expect(raw, "capture", (dict,), path)}
-        if not isinstance(config.capture["only_sources"], list):
-            raise ConfigError(f"{path}: capture.only_sources must be a list of callsigns")
-        for key in ("retention_days", "max_gb"):
-            value = config.capture[key]
-            kinds = (int,) if key == "retention_days" else (int, float)
-            if value is not None and (isinstance(value, bool) or not isinstance(value, kinds) or value < 0):
-                raise ConfigError(f"{path}: capture.{key} must be a number, 0 or more, or null")
+        try:
+            config.capture = normalise_capture(_expect(raw, "capture", (dict,), path))
+        except ConfigError as exc:
+            raise ConfigError(f"{path}: {exc}") from None
     if "codec" in raw:
         config.codec = {**_default_codec(), **_expect(raw, "codec", (dict,), path)}
     if "links" in raw:
@@ -220,12 +278,19 @@ def load_config(path: Path) -> Config:
             raise ConfigError(f"{path}: http.tls must be auto, on or off")
         if not isinstance(config.http.get("allow_plain_http", False), bool):
             raise ConfigError(f"{path}: http.allow_plain_http must be true or false")
+        if not isinstance(config.http.get("public_allow_transmit", False), bool):
+            raise ConfigError(f"{path}: http.public_allow_transmit must be true or false")
+        try:
+            normalise_public_url(config.http.get("public_url"))
+        except ConfigError as exc:
+            raise ConfigError(f"{path}: {exc}") from None
     if "tx" in raw:
         config.tx = {**default_tx(), **_expect(raw, "tx", (dict,), path)}
-        for key, low, high in (("arm_minutes", 1, 240), ("max_stream_s", 1, 120)):
-            value = config.tx[key]
-            if isinstance(value, bool) or not isinstance(value, int | float) or not low <= value <= high:
-                raise ConfigError(f"{path}: tx.{key} must be a number from {low} to {high}")
+        for key in TX_RANGES:
+            try:
+                check_tx_setting(key, config.tx[key])
+            except ConfigError as exc:
+                raise ConfigError(f"{path}: {exc}") from None
         hosts = config.tx["public_ok"]
         if not isinstance(hosts, list) or not all(isinstance(h, str) and h.strip() for h in hosts):
             raise ConfigError(f"{path}: tx.public_ok must be a list of reflector hosts")

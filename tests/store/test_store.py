@@ -75,6 +75,23 @@ def test_list_filters_and_order(tmp_path: Path) -> None:
     assert store.list(src="ab1cd") == [] and len(store.list(src="n0call")) == 3
 
 
+def test_list_filters_by_link_ours_and_label(tmp_path: Path) -> None:
+    store = RecordingStore(tmp_path)
+    heard = write_clean(store, link="m17-one")
+    sent = store.write(make_stream([(p, t + 60_000) for p, t in clean(78)]), link="m17-two", module="T", sent_by="s1")
+    tagged = store.write(make_stream([(p, t + 120_000) for p, t in clean(78)]), link="m17-two", module="T")
+    store.label(heard.id, label="Bench Test")
+    store.label(tagged.id, tags=["quiet", "bench-two"])
+    assert [c["id"] for c in store.list(link="m17-one")] == [heard.id]
+    assert [c["id"] for c in store.list(link="m17-two")] == [tagged.id, sent.id]
+    assert [c["id"] for c in store.list(ours=True)] == [sent.id]
+    assert [c["id"] for c in store.list(ours=False)] == [tagged.id, heard.id]
+    assert [c["id"] for c in store.list(label="bench test")] == [heard.id]
+    assert [c["id"] for c in store.list(label="BENCH")] == [tagged.id, heard.id]
+    assert store.list(label="nothing") == []
+    assert [c["id"] for c in store.list(link="m17-two", ours=False)] == [tagged.id]
+
+
 def test_id_collision_gets_suffix(tmp_path: Path) -> None:
     store = RecordingStore(tmp_path)
     a, b, c = (write_clean(store) for _ in range(3))

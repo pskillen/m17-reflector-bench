@@ -54,6 +54,11 @@ def pairing_url(host: str, port: int, token: str, *, tls: bool = False) -> str:
     return f"{'https' if tls else 'http'}://{authority_host(host)}:{port}/?{urlencode({'t': token})}"
 
 
+def public_pairing_url(public_url: str, token: str) -> str:
+    """The pairing link on ``http.public_url`` (already normalised: it ends with a slash)."""
+    return f"{public_url}?{urlencode({'t': token})}"
+
+
 def write_daemon_json(
     data_dir: Path,
     host: str,
@@ -62,9 +67,10 @@ def write_daemon_json(
     tls: bool = False,
     ca: Path | None = None,
     started_utc: str | None = None,
+    public_url: str | None = None,
 ) -> dict:
     """Write ``daemon.json`` atomically, mode 0600: ``pid``, ``host``, ``port``, ``tls``, ``ca`` (the CA certificate's
-    path when serving HTTPS, else null), ``started_utc``."""
+    path when serving HTTPS, else null), ``started_utc``, ``public_url`` (as served, or null)."""
     state = {
         "pid": os.getpid(),
         "host": host,
@@ -72,6 +78,7 @@ def write_daemon_json(
         "tls": tls,
         "ca": str(ca) if ca is not None else None,
         "started_utc": started_utc or datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z"),
+        "public_url": public_url,
     }
     with NamedTemporaryFile(mode="w", encoding="utf-8", dir=data_dir, prefix=".daemon-", delete=False) as temp:
         path = Path(temp.name)

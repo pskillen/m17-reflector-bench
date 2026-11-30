@@ -7,7 +7,9 @@ daemon start, like arming, and never arms anything.
 The rules, each announced as an ``echo`` event ``{type, phase, link, src, sid, reason?, send?}``:
 
 - echo off: nothing happens;
-- a source not in ``sources`` (empty: the operator callsign only) is ``skipped``/``not_allowed``;
+- a source not in ``sources`` (empty: the operator callsign only) is ``skipped``/``not_allowed``. An entry without a
+  suffix (``N0CALL``) also allows that call's suffixed forms (``N0CALL H``, ``N0CALL/P``); one with a suffix allows
+  only itself;
 - a stream we sent ourselves is ``skipped``/``ours``, and so is one whose META text starts ``ECHO `` (an echo of an
   echo, whichever bench made it); one with no voice payloads ``skipped``/``empty``; one longer
   than ``max_s`` ``skipped``/``too_long``;
@@ -31,8 +33,10 @@ from dataclasses import dataclass
 from typing import Any
 
 from m17bench.config import ConfigError, normalise_echo
+from m17bench.protocol.address import base_callsign
 from m17bench.protocol.lsd import Lsd, decode_meta
 from m17bench.store.clips import payloads_from_stream
+from m17bench.streams.analysis import IN_SEQUENCE, SUPERFRAME, classify_packets
 from m17bench.streams.assembler import Stream
 from m17bench.tx.guard import FRAME_S, Refusal
 
@@ -48,7 +52,7 @@ class _Pending:
     src: str
     sid: str
     payloads: list[bytes]
-    meta: bytes
+    meta: list[bytes]  # one META block per superframe, for ``meta: keep``
     due: float
     stream: Stream
     task: asyncio.Task | None = None
@@ -64,6 +68,31 @@ def _is_echo_text(lsd: Lsd) -> bool:
     except (KeyError, ValueError):
         return False
     return described.get("kind") == "text" and str(described.get("text", "")).upper().startswith("ECHO ")
+
+
+def superframe_metas(stream: Stream) -> list[bytes]:
+    """The stream's META, one block per superframe: the first packet's, then the one at each slot ``% 6 == 0`` (a
+    missing or damaged boundary carries the last block over)."""
+    by_slot: dict[int, bytes] = {}
+    for pc in classify_packets(stream):
+        packet = stream.packets[pc.index].packet
+        if pc.cls in IN_SEQUENCE and pc.slot is not None and packet.crc_ok:
+            by_slot.setdefault(pc.slot, bytes(packet.lsd.meta))
+    if not by_slot:
+        return [bytes(stream.packets[0].packet.lsd.meta)] if stream.packets else []
+    first, last = min(by_slot), max(by_slot)
+    blocks = [by_slot[first]]
+    for slot in range(first - first % SUPERFRAME + SUPERFRAME, last + 1, SUPERFRAME):
+        blocks.append(by_slot.get(slot, blocks[-1]))
+    return blocks
+
+
+def source_allowed(src: str, allowed: set[str]) -> bool:
+    """Whether ``src`` is on ``allowed``: an entry without a suffix matches any source with that base call, one with a
+    suffix matches exactly."""
+    call = src.strip().upper()
+    base = base_callsign(call)
+    return any(call == entry or (entry == base_callsign(entry) and entry == base) for entry in allowed)
 
 
 class Echo:
@@ -106,6 +135,9 @@ class Echo:
             return {s.strip().upper() for s in sources}
         operator = (self._operator() or "").strip().upper()
         return {operator} if operator else set()
+
+    def _is_allowed(self, src: str) -> bool:
+        return source_allowed(src, self._allowed())
 
     def status(self) -> dict:
         if self._replaying is not None:
@@ -179,7 +211,7 @@ class Echo:
         lsd = stream.packets[0].packet.lsd
         src = lsd.src_call.strip().upper()
         where = {"link": link_id, "src": src, "sid": f"{stream.sid & 0xFFFF:04x}"}
-        if src not in self._allowed():
+        if not self._is_allowed(src):
             self._announce("skipped", where, reason="not_allowed")
             return
         if self._is_ours(stream) or _is_echo_text(lsd):
@@ -205,7 +237,7 @@ class Echo:
             src,
             where["sid"],
             payloads,
-            bytes(lsd.meta),
+            superframe_metas(stream),
             self._clock() + float(self.settings["delay_s"]),
             stream,
         )
@@ -219,7 +251,7 @@ class Echo:
         if self._pending is not pending:
             return
         self._pending = None
-        if pending.src not in self._allowed():
+        if not self._is_allowed(pending.src):
             self._announce("skipped", pending.event(), reason="not_allowed")
             return
         if self._is_ours(pending.stream):

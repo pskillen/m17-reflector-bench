@@ -40,7 +40,7 @@ class Events(Protocol):
 @dataclass(frozen=True)
 class _Mine:
     t: float
-    sid: int
+    sid: int | None  # None: a send accepted but not yet permitted, known by its payloads only
     digest: bytes
 
 
@@ -70,17 +70,31 @@ def check_payloads(payloads: list[bytes]) -> list[bytes]:
     return out
 
 
-def meta_blocks(meta_text: str | None, meta: bytes | None) -> list[bytes]:
-    """The META fields to cycle through: text blocks, the one ``meta`` given, or none (zero META)."""
+def meta_blocks(meta_text: str | None, meta: bytes | list[bytes] | None) -> list[bytes]:
+    """The META fields, one per superframe: text blocks, the ``meta`` given (one block, or a list), or none (zero
+    META). See ``meta_for`` for which block a frame carries."""
     if meta_text is not None and meta is not None:
         raise ValueError("give meta_text or meta, not both")
     if meta is not None:
-        if len(meta) != META_LEN:
-            raise ValueError(f"META is {META_LEN} bytes, got {len(meta)}")
-        return [bytes(meta)]
+        blocks = [meta] if isinstance(meta, bytes | bytearray) else list(meta)
+        if not blocks:
+            raise ValueError("a META list needs at least one block")
+        for i, block in enumerate(blocks):
+            if not isinstance(block, bytes | bytearray) or len(block) != META_LEN:
+                raise ValueError(f"META block {i} is not {META_LEN} bytes")
+        return [bytes(b) for b in blocks]
     if meta_text is not None:
         return encode_meta_text(meta_text)
     return []
+
+
+def meta_for(fn: int, blocks: list[bytes], *, cycle: bool) -> bytes:
+    """The META frame ``fn`` carries: it changes only where ``fn % 6 == 0``. Text blocks ``cycle``; a given list moves
+    one block per superframe and holds its last."""
+    if not blocks:
+        return bytes(META_LEN)
+    index = fn // SUPERFRAME
+    return blocks[index % len(blocks)] if cycle else blocks[min(index, len(blocks) - 1)]
 
 
 class Sender:
@@ -107,6 +121,11 @@ class Sender:
         self._mine: list[_Mine] = []
 
     # -- recognising our own streams ------------------------------------------------------------------------------
+
+    def remember(self, payloads: list[bytes]) -> None:
+        """Count a send of ``payloads`` as ours from now (the daemon calls this when it accepts a send, before the
+        permit); the stream id joins when the permit is taken."""
+        self._mine.append(_Mine(self._clock(), None, _digest(payloads)))
 
     def _forget(self, now: float) -> None:
         self._mine = [m for m in self._mine if now - m.t < OURS_S]
@@ -138,15 +157,16 @@ class Sender:
         send_id: str,
         dst: str | None = None,
         meta_text: str | None = None,
-        meta: bytes | None = None,
+        meta: bytes | list[bytes] | None = None,
         callsign: str | None = None,
     ) -> dict:
         """Send one stream of ``payloads`` to ``target``. Returns ``{send, outcome, refusal, error, sid, src, dst,
         frames, recording}`` with ``outcome`` ``done``, ``stopped`` or ``refused`` (``frames`` counts what went out,
-        which a refusal mid-stream leaves short). Raises ``ValueError`` on bad arguments; a refusal is returned,
-        never raised."""
+        which a refusal mid-stream leaves short). ``meta`` is one META block or one per superframe (the last
+        repeating). Raises ``ValueError`` on bad arguments; a refusal is returned, never raised."""
         payloads = check_payloads(payloads)
         blocks = meta_blocks(meta_text, meta)
+        cycle = meta is None
         dst_given = dst_value(dst) if dst else None
         sid = random.randint(1, 0xFFFF)
         result: dict = {
@@ -191,8 +211,7 @@ class Sender:
             result["src"] = permit.callsign
 
             def lsd_for(fn: int) -> Lsd:
-                meta_field = blocks[(fn // SUPERFRAME) % len(blocks)] if blocks else bytes(META_LEN)
-                return Lsd(dst=dst_int, src=src_int, type=VOICE_3200, meta=meta_field)
+                return Lsd(dst=dst_int, src=src_int, type=VOICE_3200, meta=meta_for(fn, blocks, cycle=cycle))
 
             outcome = "done"
             t0 = self._clock()

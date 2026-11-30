@@ -18,7 +18,7 @@ import uvicorn
 
 from m17bench import tls as bench_tls
 from m17bench.cli._common import EXIT_OK, CliError, add_data_arg, config_of, data_dir_of, error
-from m17bench.config import DEFAULT_HTTP_PORT, resolve_tls
+from m17bench.config import DEFAULT_HTTP_PORT, ConfigError, normalise_public_url, resolve_tls
 from m17bench.daemon import Daemon
 from m17bench.links.base import LinkTimers
 from m17bench.secret import SecretError, TokenSource
@@ -30,6 +30,7 @@ from m17bench.server.runtime import (
     bind_address,
     live_daemon,
     pairing_url,
+    public_pairing_url,
     remove_daemon_json,
     write_daemon_json,
 )
@@ -121,6 +122,11 @@ async def run_serve(
         bind = str(bind_address(args.lan if args.lan is not None else str(cfg.http.get("bind", "127.0.0.1"))))
     except BindError as exc:
         raise CliError(str(exc)) from None
+    try:
+        public_url = normalise_public_url(cfg.http.get("public_url"))
+    except ConfigError as exc:
+        raise CliError(str(exc)) from None
+    public_transmit = cfg.http.get("public_allow_transmit") is True
     secure = args.tls if args.tls is not None else resolve_tls(str(cfg.http.get("tls", "auto")), bind)
     if not secure and not ipaddress.ip_address(bind).is_loopback:
         if not (getattr(args, "allow_plain_http", False) or cfg.http.get("allow_plain_http") is True):
@@ -141,7 +147,15 @@ async def run_serve(
     daemon = Daemon(
         cfg, config_path=config_path, data_dir=data_dir, timers=timers, tx_limits=tx_limits, tx_clock=tx_clock
     )
-    app = create_app(daemon, bind=bind, tokens=tokens, tls=secure, port=port)
+    app = create_app(
+        daemon,
+        bind=bind,
+        tokens=tokens,
+        tls=secure,
+        port=port,
+        public_url=public_url,
+        public_transmit=public_transmit,
+    )
     server = _Server(
         uvicorn.Config(
             app,
@@ -175,14 +189,28 @@ async def run_serve(
             task.result()  # raise what stopped the server before it started
             raise CliError("the HTTP server did not start")
         write_daemon_json(
-            data_dir, bind, port, tls=secure, ca=files.ca if files else None, started_utc=daemon.started_utc
+            data_dir,
+            bind,
+            port,
+            tls=secure,
+            ca=files.ca if files else None,
+            started_utc=daemon.started_utc,
+            public_url=public_url,
         )
         scheme = "https" if secure else "http"
         print(f"m17bench serving on {scheme}://{authority_host(bind)}:{port}", file=out, flush=True)
         if files:
             print(f"CA certificate (install it on the phone): {files.ca}", file=out, flush=True)
+        if public_url:
+            sending = "ALLOWED" if public_transmit else "refused"
+            print(f"public URL {public_url}  (arming and sending from there: {sending})", file=out, flush=True)
         # The URL carries the token: show it only to a person at a terminal, never to a log or a pipe.
-        pair = pairing_url(bind, port, token, tls=secure) if out.isatty() else "run m17bench pair"
+        if not out.isatty():
+            pair = "run m17bench pair"
+        elif public_url:
+            pair = public_pairing_url(public_url, token)
+        else:
+            pair = pairing_url(bind, port, token, tls=secure)
         print(f"pair a browser: {pair}", file=out, flush=True)
         await asyncio.wait({task, stopper}, return_when=asyncio.FIRST_COMPLETED)
     finally:

@@ -23,13 +23,22 @@ from pathlib import Path
 
 from m17bench.codec import available, make_derive
 from m17bench.codec.base import Decoder
-from m17bench.config import Config, ConfigError, normalise_link, save_config
+from m17bench.config import (
+    TX_RANGES,
+    Config,
+    ConfigError,
+    check_tx_setting,
+    normalise_capture,
+    normalise_link,
+    save_config,
+)
 from m17bench.links.base import LinkState, LinkStatus, LinkTimers
 from m17bench.links.client import CallsignError, ClientLink, link_callsign
+from m17bench.protocol.address import CLIENT_CALLSIGN_RE
 from m17bench.protocol.packets import FN_LAST, StreamPacket, classify
 from m17bench.store.clips import ClipError, ClipStore
-from m17bench.store.recordings import Derive, Recording, RecordingStore
-from m17bench.streams.analysis import analyse
+from m17bench.store.recordings import Derive, Recording, RecordingStore, issue_counts
+from m17bench.streams.analysis import analyse, classify_packets
 from m17bench.streams.assembler import Arrival, Assembler, Stream
 from m17bench.tx.echo import Echo
 from m17bench.tx.guard import FRAME_S, Guard, Refusal, Target, TxLimits
@@ -58,6 +67,9 @@ MAX_REPEAT = 10
 RECENT_SENDS = 10
 STOP_WAIT_S = 2.0  # how long ``Daemon.stop`` lets a send end with its end-bit packet
 LINK_CHANGEABLE = ("module", "capture", "enabled", "lstn_fallback")
+SETTINGS_CHANGEABLE = ("operator_callsign", "link_suffix", "capture", "tx")
+CAPTURE_CHANGEABLE = ("only_sources", "retention_days", "max_gb")
+TX_CHANGEABLE = tuple(TX_RANGES)  # tx.public_ok grows only by arming with it
 PRUNE_EVERY_S = 3600.0
 
 
@@ -172,6 +184,25 @@ def _frames_so_far(stream: Stream) -> tuple[int, int]:
     return len(seen), max(seen) - min(seen) + 1 - len(seen)
 
 
+def _age_s(mono_ns: int | None) -> float | None:
+    """Seconds since a ``time.monotonic_ns()`` reading, for a page that cannot read this process's clock."""
+    return None if mono_ns is None else round((time.monotonic_ns() - mono_ns) / 1e9, 1)
+
+
+def _close_fields(report: dict, stream: Stream) -> dict:
+    """What a ``stream_close`` event says about the stream, from its report."""
+    frames = report["frames"]
+    return {
+        "src": report["src"],
+        "dst": report["dst"],
+        "frames": frames["ok"],
+        "whole": report["verdict"]["whole"],
+        "ended_by": stream.ended_by,
+        "duration_s": report["duration_s"],
+        "counts": issue_counts(report),
+    }
+
+
 class LinkRuntime:
     """One configured link while the daemon runs: a ``ClientLink``, an ``Assembler`` and a 200 ms tick task.
 
@@ -215,6 +246,7 @@ class LinkRuntime:
         self._tick: asyncio.Task[None] | None = None
         self._writes: set[asyncio.Task[None]] = set()
         self._progress_ns: dict[str, int] = {}
+        self._progress_sent: dict[str, int] = {}  # packets of each open stream already in a stream_progress
 
     @property
     def id(self) -> str:
@@ -280,6 +312,7 @@ class LinkRuntime:
         self.link = None
         self.assembler = None
         self._progress_ns.clear()
+        self._progress_sent.clear()
 
     def status(self) -> dict:
         link = status_json(self.link.status()) if self.link is not None else None
@@ -305,6 +338,7 @@ class LinkRuntime:
             "status": link,
             "error": self.error,
             "active_streams": active,
+            "last_packet_age_s": _age_s(link["last_packet_mono_ns"]) if link else None,
         }
 
     def target(self) -> Target:
@@ -363,8 +397,21 @@ class LinkRuntime:
             return
         self._progress_ns[key] = t_mono_ns
         frames, missing = _frames_so_far(stream)
+        packets = classify_packets(stream)  # a packet's class never changes once later packets arrive
+        classes: list[list] = []
+        for pc in packets[self._progress_sent.get(key, 0) :]:
+            classes.extend([fn, "missing"] for fn in pc.missing)
+            classes.append([pc.frame_number, pc.cls])
+        self._progress_sent[key] = len(packets)
         self.events.publish(
-            {"type": "stream_progress", "link": self.id, "stream": key, "frames": frames, "missing": missing}
+            {
+                "type": "stream_progress",
+                "link": self.id,
+                "stream": key,
+                "frames": frames,
+                "missing": missing,
+                "classes": classes,
+            }
         )
 
     async def _tick_loop(self) -> None:
@@ -389,6 +436,7 @@ class LinkRuntime:
     async def _write_and_announce(self, stream: Stream) -> None:
         key = _stream_key(self.id, stream)
         self._progress_ns.pop(key, None)
+        self._progress_sent.pop(key, None)
         src = stream.packets[0].packet.lsd.src_call
         only = self._only()
         record = self.capture and (not only or src in only)
@@ -407,34 +455,12 @@ class LinkRuntime:
                 log.exception("could not write a recording for %s", key)
                 record = False
             else:
-                report = rec.report
-                self.events.publish(
-                    {
-                        **event,
-                        "recorded": True,
-                        "id": rec.id,
-                        "src": report["src"],
-                        "dst": report["dst"],
-                        "frames": report["frames"]["ok"],
-                        "whole": report["verdict"]["whole"],
-                        "ended_by": stream.ended_by,
-                    }
-                )
+                self.events.publish({**event, "recorded": True, "id": rec.id, **_close_fields(rec.report, stream)})
                 if self.on_recording is not None:
                     self.on_recording(rec)
                 return
         report = analyse(stream, module=self.module)
-        self.events.publish(
-            {
-                **event,
-                "recorded": False,
-                "src": report["src"],
-                "dst": report["dst"],
-                "frames": report["frames"]["ok"],
-                "whole": report["verdict"]["whole"],
-                "ended_by": stream.ended_by,
-            }
-        )
+        self.events.publish({**event, "recorded": False, **_close_fields(report, stream)})
 
 
 # -- the daemon ---------------------------------------------------------------------------------------------------
@@ -579,12 +605,13 @@ class Daemon:
         repeat: int = 1,
         gap_s: float | None = None,
         meta_text: str | None = None,
-        meta: bytes | None = None,
+        meta: bytes | list[bytes] | None = None,
         callsign: str | None = None,
         origin: str = "api",
     ) -> dict:
         """Start sending ``clip`` (a clip spec for ``ClipStore.resolve``, or the payloads themselves) ``repeat``
         times, ``gap_s`` apart (default and minimum: the guard's spacing), on ``link`` (default: the only link).
+        ``meta`` is one META block or a list, one per superframe (the last repeating).
 
         Every interlock but the busy module and the link is checked now: a ``Refusal`` here sends nothing. The send
         then runs in the background; ``send_started`` is published now and ``send_finished`` when it ends. Returns
@@ -632,6 +659,7 @@ class Daemon:
             "passes": repeat,
             "clip": clip_id,
         }
+        self.sender.remember(payloads)  # ours from acceptance: an echo must not answer it before the permit
         self._send_stop = asyncio.Event()
         self.events.publish({"type": "send_started", **info})
         self._send_task = asyncio.get_running_loop().create_task(
@@ -650,7 +678,7 @@ class Daemon:
         *,
         dst: str | None,
         meta_text: str | None,
-        meta: bytes | None,
+        meta: bytes | list[bytes] | None,
         callsign: str | None,
         stop: asyncio.Event,
     ) -> None:
@@ -714,6 +742,106 @@ class Daemon:
         if set(changes) - {"enabled"}:
             self._save()
         return status
+
+    # -- settings -------------------------------------------------------------------------------------------------
+
+    def settings(self) -> dict:
+        """The settings the web view shows: the operator, capture and ``tx`` (changeable) and the fixed ``limits``."""
+        return {
+            "operator_callsign": self.cfg.operator_callsign,
+            "link_suffix": self.cfg.link_suffix,
+            "capture": {k: self.cfg.capture.get(k) for k in CAPTURE_CHANGEABLE},
+            "tx": {
+                **{k: self.cfg.tx[k] for k in TX_CHANGEABLE},
+                "public_ok": list(self.cfg.tx.get("public_ok", [])),
+            },
+            "limits": dataclasses.asdict(self.guard.limits),
+        }
+
+    async def update_settings(self, changes: dict) -> dict:
+        """Change any of ``operator_callsign``, ``link_suffix``, ``capture.*`` and ``tx.arm_minutes|max_stream_s``,
+        checked by the config's rules and saved. Refused (409) while sending is armed or a stream is going out. A new
+        callsign or suffix relinks every running link (and starts an enabled one that had no usable callsign). An
+        ``echo.max_s`` above a lowered ``tx.max_stream_s`` is lowered to it and said in ``notes``. Returns ``settings()`` plus ``notes``; nothing changes on an error."""
+
+        def wrong(key: str, allowed: tuple[str, ...], value: object) -> dict:
+            if not isinstance(value, dict):
+                raise DaemonError(f"{key} must be a JSON object", 400)
+            unknown = set(value) - set(allowed)
+            if unknown:
+                raise DaemonError(
+                    f"only {', '.join(allowed)} can be changed in {key}, not {', '.join(sorted(unknown))}"
+                )
+            return value
+
+        unknown = set(changes) - set(SETTINGS_CHANGEABLE)
+        if unknown:
+            raise DaemonError(f"only {', '.join(SETTINGS_CHANGEABLE)} can be changed, not {', '.join(sorted(unknown))}")
+        state = self.guard.state()
+        if state["armed"] or state["current"] is not None or self.sending():
+            raise DaemonError(
+                "disarm first: settings cannot change while sending is armed or a stream is going out", 409
+            )
+
+        call, suffix = self.cfg.operator_callsign, self.cfg.link_suffix
+        if "operator_callsign" in changes:
+            value = changes["operator_callsign"]
+            if not isinstance(value, str) or not CLIENT_CALLSIGN_RE.fullmatch(value.strip().upper()):
+                raise DaemonError(f"{value!r} is not a callsign a reflector accepts", 400)
+            call = value.strip().upper()
+        if "link_suffix" in changes:
+            value = changes["link_suffix"]
+            if not isinstance(value, str):
+                raise DaemonError("the link suffix is one M17 character", 400)
+            suffix = value.strip().upper()
+        if call is not None and ("operator_callsign" in changes or "link_suffix" in changes):
+            try:
+                link_callsign(call, suffix)
+            except CallsignError as exc:
+                raise DaemonError(str(exc), 400) from None
+
+        capture = self.cfg.capture
+        if "capture" in changes:
+            try:
+                capture = normalise_capture({**capture, **wrong("capture", CAPTURE_CHANGEABLE, changes["capture"])})
+            except ConfigError as exc:
+                raise DaemonError(str(exc), 400) from None
+        tx = {k: self.cfg.tx[k] for k in TX_CHANGEABLE}
+        if "tx" in changes:
+            for key, value in wrong("tx", TX_CHANGEABLE, changes["tx"]).items():
+                try:
+                    check_tx_setting(key, value)
+                except ConfigError as exc:
+                    raise DaemonError(str(exc), 400) from None
+                tx[key] = value
+
+        notes = []
+        echo_max = self.echo.settings.get("max_s")
+        if isinstance(echo_max, int | float) and echo_max > tx["max_stream_s"]:
+            notes.append(
+                f"echo's longest stream was {echo_max:g} s: lowered to the new longest send, {tx['max_stream_s']:g} s"
+            )
+        relink = (call, suffix) != (self.cfg.operator_callsign, self.cfg.link_suffix)
+
+        self.cfg.operator_callsign, self.cfg.link_suffix = call, suffix
+        if capture is not self.cfg.capture:
+            self.cfg.capture.clear()
+            self.cfg.capture.update(capture)
+        self.cfg.tx.update(tx)  # in place: the guard reads this dict
+        if notes:
+            self.echo.settings["max_s"] = tx["max_stream_s"]  # the same dict as cfg.echo
+        self._save()
+        if relink:
+            for runtime in list(self.runtimes.values()):
+                # A running link relinks; an enabled one that could not start for want of a usable callsign starts.
+                failed = runtime.error is not None and runtime.cfg_entry.get("enabled", True)
+                if not runtime.running and not failed:
+                    continue
+                if runtime.running:
+                    await runtime.stop()  # DISC
+                with contextlib.suppress(DaemonError):
+                    await runtime.start()  # linked under the new callsign
+        return {**self.settings(), "notes": notes}
 
     async def _tx_tick_loop(self) -> None:
         while True:

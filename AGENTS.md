@@ -34,9 +34,20 @@ Not every directory exists yet; each arrives with the step that needs it.
    packet-mode (`M17P`) datagram to a socket.
 4. **No real captures in the repo.** Recordings and captures that carry real callsigns are never committed.
 5. **Heavy jobs through `jobq`** where it is installed (`uv sync`, pytest, `scripts/check.sh`).
+6. **Base-path-safe URLs in the web view.** The bench may be published under a path
+   ([public URL](docs/features/public-access/README.md)): pages, assets, `fetch`, `EventSource` and websockets use
+   relative URLs, never ones starting with `/`. Browser storage keys and cookie names start with `m17bench`.
+7. **The public URL is the web view's.** A route is reachable there only when it is in `PUBLIC_ROUTES`
+   (`server/auth.py`) and classified in `tests/server/test_public.py`; routes that can arm or send are kind `transmit`
+   (off unless `http.public_allow_transmit`). The agent token works on loopback and the LAN only. A websocket that
+   takes commands must apply the same rules itself.
 
 ## Working
 
 - Setup: `uv sync --extra dev`. Checks: `scripts/check.sh` (ruff lint, ruff format check, pytest without `e2e`).
+- Browser tests: `uv sync --extra dev --extra e2e`, then `scripts/e2e.sh` (through jobq:
+  `jobq -t 15 <label> -- scripts/e2e.sh`). They use Playwright's Chromium (`.venv/bin/playwright install chromium`
+  once), or `M17BENCH_E2E_CHANNEL=chrome` for the installed Google Chrome. A new screen adds
+  `tests/e2e/test_<screen>.py` with the `bench`, `prefixed_bench` and `page_at` fixtures (`tests/e2e/conftest.py`).
 - Conventional commits, one logical change each.
 - Docs ship with behaviour: update `docs/features/` or `docs/reference/` in the same change.

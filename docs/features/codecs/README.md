@@ -1,7 +1,7 @@
 # Codecs
 
 **Status:** shipped: Codec 2 3200 decoding to a WAV per recording through the c2fx command-line tools or a system
-libcodec2; `decoders`, `decode`, `compare` and `reanalyse` commands. Encoding makes [clips](../clips/README.md) from WAV files (`codec.encoders()`, `read_wav`, `prepare_pcm`).
+libcodec2; `decoders`, `decode`, `compare` and `reanalyse` commands; a [decoder check](#decoder-check) (`compare A --decoders`, and `POST /api/compare`). Encoding makes [clips](../clips/README.md) from WAV files (`codec.encoders()`, `read_wav`, `prepare_pcm`).
 
 M17 voice streams carry Codec 2 3200 bit/s: two 8-byte (64-bit) frames per 40 ms stream frame, each 160 samples of
 8 kHz audio. The bench has no codec of its own; it drives one of these backends, in this order of preference:
@@ -43,6 +43,26 @@ same length for the same recording:
 - `m17bench compare A B [--align fn|auto] [--include-trailers] [--json]` compares two streams' payloads frame by frame
   ([compare](../../reference/report.md#compare)); a side is a recording, an `.m17s`, a `.c2` (8-byte frames, paired) or
   a `.bin` (16 bytes per stream frame). Exit 0 when the shorter side matches entirely, 1 when not, 2 on an error.
+- `m17bench compare A --decoders [--json]` is the [decoder check](#decoder-check) on one side.
+
+## Decoder check
+
+Two takes can carry the same bits and still sound different, because the audio also depends on the decoder: another
+Codec 2 build, or another way of handling a lost frame. The decoder check separates the two causes. It gives the same
+codec frames (lost frames included) to every decoder found, and for each pair compares the audio sample by sample over
+the shorter length:
+
+| Field | Meaning |
+| ----- | ------- |
+| `samples` | How many 8 kHz samples were compared |
+| `max_abs` | The largest difference between the two at any sample |
+| `rms` | The root mean square of the difference |
+| `snr_db` | The two decodes' mean power over the difference's power, in dB; `null` when they are identical |
+
+A high SNR (tens of dB) means the decoders agree and a difference heard between two takes is in the bits; compare the
+takes frame by frame for that. A low one means the decoders themselves differ. The check needs two decoders (the c2fx
+CLI and libcodec2); with fewer it is an error naming what was found. Output shape:
+[compare](../../reference/report.md#compare).
 
 Details: [CLI](../../reference/cli.md).
 

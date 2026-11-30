@@ -3,7 +3,7 @@
 **Status:** shipped: `m17bench serve` runs every configured link in one process, records their streams and serves
 the [HTTP API](../../reference/api.md) on `127.0.0.1` (or one LAN address, see [LAN access](../lan-access/README.md)); the CLI controls it (`status`, `link`, `capture on|off`,
 `wait`, `watch`, see [CLI](../../reference/cli.md#daemon-or-store)) and it applies
-[retention](../capture/README.md#retention) at start and hourly. The web view comes later.
+[retention](../capture/README.md#retention) at start and hourly. It also serves the [web view](../web/README.md).
 
 ## One process owns every socket
 

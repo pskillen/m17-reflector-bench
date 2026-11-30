@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import wave
 from math import gcd
 from pathlib import Path
@@ -26,6 +27,17 @@ def write_wav(path: Path, pcm: bytes, rate: int = SAMPLE_RATE) -> None:
         w.setframerate(rate)
         w.writeframes(pcm)
     tmp.replace(path)
+
+
+def wav_bytes(pcm: bytes, rate: int = SAMPLE_RATE) -> bytes:
+    """s16le mono ``pcm`` as the bytes of a WAV file."""
+    out = io.BytesIO()
+    with wave.open(out, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(pcm)
+    return out.getvalue()
 
 
 def read_wav(path: Path) -> tuple[int, np.ndarray]:
