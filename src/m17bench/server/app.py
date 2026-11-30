@@ -17,7 +17,7 @@ import segno
 from fastapi import FastAPI, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from m17bench import tls as bench_tls
@@ -242,15 +242,15 @@ class CaptureSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     only_sources: list[str] | None = Field(None, description="record only these sources; empty: every source")
-    retention_days: int | None = Field(None, description="delete recordings older than this; null: keep them")
-    max_gb: float | None = Field(None, description="delete the oldest recordings above this size; null: no limit")
+    retention_days: StrictInt | None = Field(None, description="delete recordings older than this; null: keep them")
+    max_gb: StrictInt | StrictFloat | None = Field(None, description="delete the oldest recordings above this size; null: no limit")
 
 
 class TxSettingsIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    arm_minutes: float | None = Field(None, description="how long arming lasts by default, 1 to 240")
-    max_stream_s: float | None = Field(None, description="the longest stream sent, 1 to 120 seconds")
+    arm_minutes: StrictInt | StrictFloat | None = Field(None, description="how long arming lasts by default, 1 to 240")
+    max_stream_s: StrictInt | StrictFloat | None = Field(None, description="the longest stream sent, 1 to 120 seconds")
 
 
 class TxSettingsOut(BaseModel):
