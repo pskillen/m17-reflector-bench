@@ -115,7 +115,9 @@ def test_the_audio_plays_from_under_the_public_prefix(prefixed_bench: Bench, pag
     expect(player).to_have_count(1)
     src = player.evaluate("audio => audio.src")
     assert src == f"{bench.public_base}api/recordings/{rec_id}/files/audio.c2fx.wav"
-    page.wait_for_function("document.querySelector('[data-test=rec-player]').readyState >= 1", timeout=10_000)
+    # Poll from the test side: a string predicate in wait_for_function is evaluated in the page, where the CSP
+    # (no unsafe-eval) blocks it.
+    until(lambda: player.evaluate("audio => audio.readyState") >= 1)
     assert player.evaluate("audio => audio.error") is None
     assert player.evaluate("audio => audio.duration") > 0
 

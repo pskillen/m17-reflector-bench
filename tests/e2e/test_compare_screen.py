@@ -6,6 +6,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import pytest
+from e2e.conftest import until
 from e2e.test_library import give_audio, paired, recorded
 from playwright.sync_api import expect
 
@@ -79,7 +80,7 @@ def test_the_ab_audio_resolves_under_the_public_prefix(prefixed_bench: Bench, pa
         assert (
             player.evaluate("audio => audio.src") == f"{bench.public_base}api/recordings/{rec_id}/files/audio.c2fx.wav"
         )
-        page.wait_for_function(f"document.querySelector('[data-test=ab-{side}]').readyState >= 1", timeout=10_000)
+        until(lambda player=player: player.evaluate("audio => audio.readyState") >= 1)
         assert player.evaluate("audio => audio.error") is None
     expect(page.locator("[data-test=ab-a]")).to_be_visible()
     expect(page.locator("[data-test=ab-b]")).to_be_hidden()
