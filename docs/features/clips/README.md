@@ -1,7 +1,7 @@
 # Clips
 
-**Status:** shipped as a store and the offline `m17bench clip` command: clips from WAV, Codec 2, payload files,
-recordings and four built-ins, listed and previewed. Clips do not transmit; sending one comes with the send path
+**Status:** shipped as a store, the offline `m17bench clip` command and the HTTP API (the web view's Send screen):
+clips from WAV, Codec 2, payload files, recordings and four built-ins, listed, uploaded and previewed. Clips do not transmit; sending one comes with the send path
 (through the [transmit guard](../transmit/README.md)).
 
 A clip is what the bench can send: a list of 16-byte M17 voice payloads, each two 8-byte Codec 2 3200 frames (earlier
@@ -43,6 +43,17 @@ matches more than one), `builtin:NAME`, or `rec:ID` (which stores the recording 
 
 `m17bench clip preview ID|builtin:NAME [-o out.wav] [--decoder NAME]` decodes a clip back to a WAV, so you can hear
 exactly what would go out on air (after Codec 2), not the file you started from.
+
+Over HTTP, `GET /api/clips/<spec>/preview.wav[?decoder=NAME]` answers the same decode as `audio/wav` (409 when no
+decoder is found).
+
+## Over HTTP
+
+The daemon serves the same store ([API](../../reference/api.md#routes)): `GET /api/clips` lists the cards,
+`POST /api/clips?name=FILE` stores an uploaded file (the raw file as the body, no form encoding; the same suffix
+rules and 20 MB limit, enforced while reading, 413 over it; a WAV is encoded with the first encoder found, 400 with
+none), and `POST /api/clips/from-recording` makes a clip of a recording. None of them sends anything, so all work from
+the [public URL](../public-access/README.md). The web view's [Send screen](../web/README.md#screens) uses them.
 
 `m17bench clip ls` lists the built-ins first (whether used yet or not), then stored clips, newest first. All `clip`
 commands work on `<data>/clips` directly; no daemon is needed. Layout: [recording format](../../reference/recording-format.md#clips-on-disk).

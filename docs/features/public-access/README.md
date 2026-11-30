@@ -80,8 +80,8 @@ for:
 | `transmit` | `POST /api/tx/arm`, `POST /api/sends` |
 | `web`, checked by the route | `PUT /api/echo` with anything but exactly `{"enabled": false}` (turning echo on, or changing what it would replay); while armed or sending, adding, changing or starting a link, or turning capture on for an enabled link that is down (stopping and removing still work) |
 
-Everything else of kind `web` stays open: status, links, capture, recordings, pairing, the CA download, the event
-stream, `POST /api/tx/disarm` and `/api/tx/stop`, turning echo off, and `POST /api/token/rotate`.
+Everything else of kind `web` stays open: status, links, capture, recordings, clips (listing, uploading, making one
+from a recording and the preview: none of them sends), pairing, the CA download, the event stream, `POST /api/tx/disarm` and `/api/tx/stop`, turning echo off, and `POST /api/token/rotate`.
 
 `GET /api/status` answers `"access": {"public": bool, "transmit": bool}` for the asking request; `transmit` is false
 only for a public request without `public_allow_transmit`. The web view greys out Arm and Send from it.

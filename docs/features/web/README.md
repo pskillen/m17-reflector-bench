@@ -1,6 +1,6 @@
 # Web view
 
-**Status:** shipped in part: the shell, Live, Library and Recording screens; more screens follow. The page is `web/` (served by
+**Status:** shipped in part: the shell, Live, Library, Recording and Send screens; more screens follow. The page is `web/` (served by
 `src/m17bench/server/static.py`), live through the read-only websocket `GET /api/ws`.
 
 The web view is the bench in a browser: which links are up, what is being received right now, and what has just been
@@ -18,8 +18,9 @@ from `m17bench pair`" in place of the screen. The page itself and its files need
 
 ## Screens
 
-Screens are chosen by the address's hash: `#/live` (the default; an unknown hash shows Live too), `#/library` and
-`#/recording/<id>` (reached from Library or Live, not listed itself). On a wide screen they
+Screens are chosen by the address's hash: `#/live` (the default; an unknown hash shows Live too), `#/library`,
+`#/recording/<id>` (reached from Library or Live, not listed itself) and `#/send` (`#/send?clip=<spec>` preselects a
+clip). On a wide screen they
 are a rail on the left; at 700 px wide or less, a bar along the bottom.
 
 **Live** shows:
@@ -60,6 +61,35 @@ The filters last while the page is open; nothing is kept in browser storage.
 - **Label**: label, tags and notes (`PATCH`), and **Delete…**, which asks once more, deletes (`DELETE`) and goes back
   to Library.
 
+**Send again** on a Recording opens Send with that recording as the clip (`rec:<id>`).
+
+**Send** puts a clip on the air through the same [transmit guard](../transmit/README.md) as `m17bench send`; the page
+only calls `POST api/tx/arm` and `POST api/sends`, and the guard decides.
+
+- **Clip**: the built-ins and stored clips (name and length); **upload** a `.wav`, `.c2` or `.bin`
+  (`POST api/clips?name=…` with the file as the body, with a progress bar; a WAV needs an encoder); or **From the
+  library…**, a recording made into a clip (`POST api/clips/from-recording`, gaps skipped). **Preview** plays the
+  clip decoded back from Codec 2 (`GET api/clips/<spec>/preview.wav`), what would go out on air; with no decoder the
+  page says so.
+- **Target**: the link (the only one by default) and its module; repeat (1-10) and the gap between passes (at least
+  the guard's spacing, shown); under **Advanced**, DST (empty: the reflector module) and META text, counted against
+  its 52 bytes.
+- **Arm and send**: the SRC callsign the stream will carry (or "set a callsign in Settings" when there is none),
+  minutes to arm for (default `tx.arm_minutes`), **Arm** / **Disarm**, and **Send**. Send is pressable while
+  disarmed so the guard's own refusal is what you see. When a send is refused because the reflector is not on your
+  LAN (`public_unacknowledged`), a box appears to confirm you mean to send there; ticking it and sending again arms
+  with that host in `public_ok`, which saves it to `tx.public_ok`.
+- **Refusals** show as one plain sentence per code (`web/refusals.js`), for example "Arm sending first." for
+  `disarmed`, "Wait 5 s between sends." for `too_soon`, and "Someone is talking on T. Waited 10 s, then gave up."
+  for `module_busy` (which arrives with `send_finished`, after the wait).
+- **This send**: SRC → DST and link, frames sent, seconds, and the outcome (`done`, `stopped`, `refused`, `failed`)
+  from `send_started` and `send_finished`, with a link to the recording of what was sent. **Recent sends** lists
+  `tx.recent`.
+
+From the [public URL](../public-access/README.md) without `http.public_allow_transmit`, Arm and Send are disabled
+and the page says "Sending from the public URL is off (http.public_allow_transmit)."; choosing, uploading and
+previewing clips still work, and Disarm and Stop always do.
+
 Recordings can hold other people's callsigns and voices: the page offers no sharing link and keeps nothing about a
 recording in browser storage; its files are served `Cache-Control: no-store`.
 
@@ -90,13 +120,18 @@ storage key that does not start with `m17bench.`.
 No build step: Preact, htm and Preact Signals are vendored in `web/vendor/` (versions and SHA-256s in
 `web/vendor/VERSIONS.md`) and loaded as ES modules through the page's inline import map, which the CSP allows by its
 hash. `web/api.js` has `api(path, {method, body})` and `connectEvents()`; `web/state.js` holds the signals (`status`,
-`links`, `tx`, `access`, `active`, `recent`, `paired`, `connected`); `web/views/shell.js` exports `SCREENS`, the list
-of `{id, label, view, hidden?, parent?}` each new screen joins (a view gets the hash's further parts as `args`; a
-`hidden` screen is not in the list and marks its `parent` current). `state.js`'s `recordingEvent` holds the last
-recording event; `format.js` has the shared `badges(counts)`, `dateTime(utc)` and `recordingFile(id, name)`.
+`links`, `tx`, `access`, `active`, `recent`, `paired`, `connected`, and `lastSend`: the last `send_started` with its
+`send_finished`); `web/views/shell.js` exports `SCREENS`, the list
+of `{id, label, view, hidden?, parent?}` each new screen joins (a view gets the hash's further parts as `args` and what follows `?` as `query`, a
+`URLSearchParams`; a `hidden` screen is not in the list and marks its `parent` current). `state.js`'s `recordingEvent` holds the last
+recording event; `format.js` has the shared `badges(counts)`, `dateTime(utc)` and `recordingFile(id, name)`;
+`refusals.js` has `refusalWords(code, ctx, fallback)` for every refusal code (`tests/web/test_refusal_words.py`
+checks it covers the guard's).
 Elements tests rely on carry `data-test` attributes (`tx-band`, `tx-stop`, `link-card`, `activity-row`,
 `not-paired`, `library-row`, `rec-player`, `frame-cell` (with `data-fn`, `data-cls`), `frame-detail`, `rec-label`,
-`rec-save`, `rec-delete`, `rec-delete-confirm`, `filter-*`).
+`rec-save`, `rec-delete`, `rec-delete-confirm`, `rec-send-again`, `filter-*`, and on Send `send-clip`,
+`send-upload`, `send-preview`, `send-link`, `send-arm`, `send-disarm`, `send-go`, `send-src`, `send-public`,
+`send-public-ok`, `send-refusal` (with `data-code`), `send-progress` (with `data-outcome`)).
 
 `M17BENCH_WEB_DIR` serves another copy of `web/` (for working on the page without reinstalling); a wheel carries the
 page as `m17bench/web`.
@@ -106,7 +141,9 @@ page as `m17bench/web`.
 Browser tests in `tests/e2e/` (marker `e2e`, left out of `scripts/check.sh`; run them with `scripts/e2e.sh`, and in
 CI's `e2e` job) drive Chromium through Playwright against a real bench linked to the loopback fake reflector. They
 cover pairing, the Live screen hearing a stream, the TX band and its Stop, a stream with a dropped frame through
-Library and Recording (badge, frame strip, label and the label filter, delete), and no sideways scrolling at phone and
+Library and Recording (badge, frame strip, label and the label filter, delete), sending from Send (refused while
+disarmed with nothing on air; armed, the test clip and an uploaded `.c2` reach the fake reflector whole; off from the
+public URL unless `public_allow_transmit`, and working there when it is on), and no sideways scrolling at phone and
 desktop widths. The same page is also tested as the owner publishes it: `tests/e2e/_proxy.py`'s prefix shim stands
 in for the reverse proxy (it serves the bench's app at `https://m17.example.test:<port>/m17/` over HTTPS, strips
 `/m17` and adds the proxy headers; Chromium maps the made-up name to 127.0.0.1), and the test checks that every

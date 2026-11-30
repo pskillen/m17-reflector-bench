@@ -22,6 +22,8 @@ on you.
   transmit.
 - **The limits restart with the daemon.** Spacing, the duty limit and the hourly count are held in memory, so
   restarting the daemon starts them again. Arming is never saved either.
+- **The web view is the same guard.** The [Send screen](../features/web/README.md#screens) arms and sends through
+  the same API and interlocks as `m17bench arm` and `m17bench send`; nothing about these rules changes there.
 - **Disarm when you are done.** Arming lasts `tx.arm_minutes` (30 by default) and is never saved, so a restart is
   always disarmed. `m17bench disarm` ends it now; `m17bench stop` ends a stream mid-way.
 
