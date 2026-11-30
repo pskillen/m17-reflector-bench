@@ -30,7 +30,7 @@ from pathlib import Path
 import httpx
 import pytest
 import uvicorn
-from e2e._proxy import PrefixShim, self_signed
+from e2e._proxy import PREFIX, PUBLIC_HOST, PrefixShim, self_signed
 from loopback.fake_reflector import FakeReflector
 from server._server_helpers import write_config
 from streams._streams_helpers import packet
@@ -46,8 +46,6 @@ try:
 except ImportError:  # the gate's environment has no `e2e` extra: leave the browser tests out of its collection
     collect_ignore_glob = ["test_*.py"]
 
-PUBLIC_HOST = "m17.example.test"
-PREFIX = "/m17"
 RESULTS = Path(__file__).resolve().parents[2] / "test-results"
 VIEWPORTS = {"phone": (375, 812), "desktop": (1280, 800)}
 FAST = TxLimits(spacing_s=0.3, busy_quiet_s=0.2, busy_wait_s=0.6)
@@ -85,7 +83,7 @@ class Bench:
         self.tx_limits = tx_limits
         self.data = tmp_path / "data"
         self.config = tmp_path / "config.json"
-        self.fake = FakeReflector()
+        self.fake = FakeReflector(ping_s=0.5)
         self.loop: asyncio.AbstractEventLoop | None = None
         self.error: BaseException | None = None
         self.port = 0
@@ -191,6 +189,17 @@ class Bench:
         """A Bearer request to the direct address (loopback, no proxy headers: local). ``path`` is relative."""
         headers = {"Authorization": f"Bearer {self.token}", **kw.pop("headers", {})}
         return httpx.request(method, self.base_url + path, headers=headers, timeout=10, **kw)
+
+    def wait_ready_to_send(self, timeout: float = 10.0) -> None:
+        """Arming relinks the link to send on: wait until it is linked again and has heard the reflector's
+        designation (from its ping), as a send needs."""
+
+        def ready() -> bool:
+            [link] = self.api("GET", "api/links").json()
+            status = link.get("status") or {}
+            return link["state"] == "linked" and status.get("mode") == "talk" and bool(status.get("designation"))
+
+        until(ready, timeout)
 
     def play(self, sid: int, frames: int = 20, gap_s: float = 0.04) -> Future:
         """Have the fake reflector send a ``frames``-frame stream from N0CALL to module T; returns at once (the future

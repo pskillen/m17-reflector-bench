@@ -17,9 +17,12 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+PUBLIC_HOST = "m17.example.test"  # made up; the browser maps it to 127.0.0.1, nothing resolves it
+PREFIX = "/m17"
+
 
 class PrefixShim:
-    def __init__(self, app: ASGIApp, prefix: str = "/m17", *, client: str = "127.0.0.1") -> None:
+    def __init__(self, app: ASGIApp, prefix: str = PREFIX, *, client: str = "127.0.0.1") -> None:
         """``prefix`` without a trailing slash; ``client`` goes in ``X-Forwarded-For``."""
         self.app = app
         self.prefix = prefix.rstrip("/")
