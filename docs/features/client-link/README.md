@@ -20,7 +20,7 @@ two letters, one or two digits, one to four letters, then an optional suffix aft
 | State       | Meaning                                                                                  |
 | ----------- | ---------------------------------------------------------------------------------------- |
 | `idle`      | Built, not started                                                                       |
-| `linking`   | Sending `LSTN` (or `CONN`) every `retry_s` until the reflector answers                   |
+| `linking`   | Sending `LSTN` (or `CONN`) until the reflector answers, waiting longer after each silence |
 | `linked`    | The reflector answered `ACKN`; streams arrive                                            |
 | `relinking` | Nothing received for `dead_s`, or the reflector sent `DISC`; running the link sequence again |
 | `refused`   | The reflector answered `NACK`; `refused_reason` says why. The link does not retry       |
@@ -34,7 +34,7 @@ count, the monotonic time of the last packet received and the reflector's resolv
 | Mode            | Sent to link | When                                                                    |
 | --------------- | ------------ | ----------------------------------------------------------------------- |
 | `listen`        | `LSTN`       | Disarmed, and the reflector accepts a listen-only link                  |
-| `conn-fallback` | `CONN`       | Disarmed, the reflector refused `LSTN` and `lstn_fallback` is on         |
+| `conn-fallback` | `CONN`       | Disarmed, the reflector refused or ignored `LSTN` and `lstn_fallback` is on |
 | `talk`          | `CONN` only  | Sending is armed (`set_talk(True)`)                                     |
 
 With `lstn_fallback` on (the default), a reflector that refuses `LSTN` gets a `CONN` link even while sending is
@@ -50,8 +50,14 @@ hands to the guard); `listen` and `conn-fallback` never do.
 
 ## Listen-only and the fallback
 
-The link first asks for a listen-only link with `LSTN` (mode `listen`). If the reflector refuses it and `lstn_fallback`
-is on (the default), the link asks again with `CONN` (mode `conn-fallback`). A `CONN` client is a full client in the
+The link first asks for a listen-only link with `LSTN` (mode `listen`). If the reflector refuses it, or ignores
+`silent_tries` (3) of them, and `lstn_fallback` is on (the default), the link asks again with `CONN` (mode
+`conn-fallback`). Some reflectors never answer `LSTN` at all, neither `ACKN` nor `NACK`, while answering `CONN` at
+once; without this the link would ask with `LSTN` forever. `fallback_reason` on the status says which happened ("the
+reflector did not answer a listen-only link request" or "the reflector refused a listen-only link"), and the web view
+shows it on the link card. A link whose `LSTN` was ignored relinks with `CONN` straight away, so a dead link does not
+spend another three silences on `LSTN`. If `CONN` goes unanswered too (the reflector may simply be down), the link
+goes back to `LSTN` and keeps alternating, three of each, until one is answered. A `CONN` client is a full client in the
 reflector's eyes, so the reflector would accept streams from it; the bench still sends none, because the link has no
 way to. Turn the fallback off to insist on listen-only while disarmed.
 
@@ -66,6 +72,14 @@ On refusal the user sees a plain reason:
   were refused;
 - "the reflector refused a listen-only link to module T": `LSTN` was refused and the fallback is off (an encrypted
   module refuses `LSTN`).
+
+## Backing off
+
+An unanswered `LSTN` or `CONN` is resent after `retry_s` (5 s), and each further silence doubles the wait, up to
+`retry_max_s` (5 minutes): 5, 10, 20, 40, 80, 160, 300, 300 s... A reflector that is down, or that drops our
+requests, hears from the bench about once every five minutes rather than every five seconds. Any answer (`ACKN` or
+`NACK`) resets the wait to `retry_s`, as does a change of mode (arming or disarming), which also asks again at once
+instead of waiting out the current wait. Failing to resolve or open a socket for the reflector backs off the same way.
 
 ## Keep-alive, dead links and disconnect
 
@@ -83,7 +97,9 @@ are handled inside the link; every other datagram goes to `on_datagram` with its
 
 | Timer          | Default | Use                                 |
 | -------------- | ------- | ----------------------------------- |
-| `retry_s`      | 5 s     | Resend `LSTN`/`CONN`                |
+| `retry_s`      | 5 s     | First wait before resending `LSTN`/`CONN`; doubles on each silence |
+| `retry_max_s`  | 300 s   | Longest wait between resends        |
+| `silent_tries` | 3       | Unanswered `LSTN`s before `CONN` (and `CONN`s before `LSTN` again) |
 | `pong_s`       | 10 s    | Our own keep-alive `PONG`           |
 | `dead_s`       | 30 s    | Silence before relinking            |
 | `disc_retry_s` | 1 s     | Resend `DISC` on stop               |

@@ -12,7 +12,6 @@ import io
 import itertools
 import json
 import statistics
-import time
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -40,15 +39,10 @@ def no_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class TimedFake(FakeReflector):
-    """The fake reflector, with the monotonic time each datagram arrived."""
+    """The fake reflector, pinging fast; ``times`` holds each datagram's arrival."""
 
     def __init__(self, **kw) -> None:
         super().__init__(ping_s=0.1, **kw)
-        self.times: list[float] = []
-
-    def _received(self, data: bytes, peer: Peer) -> None:
-        self.times.append(time.monotonic())
-        super()._received(data, peer)
 
     def streams(self) -> list[tuple[StreamPacket, Peer, float]]:
         return [

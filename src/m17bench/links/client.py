@@ -96,6 +96,9 @@ class ClientLink:
         self._relinks = 0
         self._last_rx_ns: int | None = None
         self._refused_reason: str | None = None
+        self._fallback_reason: str | None = None
+        self._lstn_ignored = False  # the reflector ignored LSTN and answered CONN: relink with CONN straight away
+        self._wait_s = timers.retry_s  # the next wait between resends; doubles on silence, reset by an answer
 
         self._transport: asyncio.DatagramTransport | None = None
         self._peer: tuple[Any, ...] | None = None
@@ -103,6 +106,7 @@ class ClientLink:
         self._reply: asyncio.Future[str] | None = None
         self._disc_ack = asyncio.Event()
         self._kicked = asyncio.Event()
+        self._poked = asyncio.Event()  # the wanted mode changed while linking: start the sequence again now
         self._talk = False  # talk mode wanted: link with CONN only
         self._retalk = False  # the watch ended for a mode change: DISC before relinking
         self.dropped = 0  # datagrams from anyone but the reflector
@@ -140,6 +144,8 @@ class ClientLink:
         elif self._state == LinkState.LINKED:
             self._retalk = True
             self._kicked.set()
+        elif self._state in (LinkState.LINKING, LinkState.RELINKING):
+            self._poked.set()
         elif self._state == LinkState.REFUSED and self._task is not None:
             self._task = asyncio.create_task(self._run(), name=f"link-{self._id}")
 
@@ -157,6 +163,7 @@ class ClientLink:
             last_packet_mono_ns=self._last_rx_ns,
             refused_reason=self._refused_reason,
             peer_address=str(self._peer[0]) if self._peer is not None else None,
+            fallback_reason=self._fallback_reason,
         )
 
     # -- the link sequence ------------------------------------------------------------------------------------------
@@ -184,7 +191,7 @@ class ClientLink:
             self._update(state=LinkState.RELINKING, mode=None)
 
     async def _open(self) -> None:
-        """Resolve the reflector and open one UDP socket; retry every ``retry_s`` while that fails."""
+        """Resolve the reflector and open one UDP socket; retry, backing off, while that fails."""
         loop = asyncio.get_running_loop()
         while True:
             try:
@@ -195,7 +202,7 @@ class ClientLink:
                     lambda: _Protocol(self), local_addr=local, family=family
                 )
             except OSError:
-                await asyncio.sleep(self._timers.retry_s)
+                await asyncio.sleep(self._backoff())
                 continue
             self._peer = sockaddr
             self._transport = transport
@@ -207,36 +214,88 @@ class ClientLink:
         return (self._mode == "talk") == self._talk
 
     async def _link_sequence(self) -> bool:
-        if self._talk:
-            if await self._request(build_conn(self._callsign, self._module)):
-                self._update(state=LinkState.LINKED, mode="talk", refused_reason=None)
-                return True
-            self._refused_reason = f"the reflector refused module {self._module}"
-            return False
-        if await self._request(build_lstn(self._callsign, self._module)):
-            self._update(state=LinkState.LINKED, mode="listen", refused_reason=None)
-            return True
-        if not self._lstn_fallback:
-            self._refused_reason = f"the reflector refused a listen-only link to module {self._module}"
-            return False
-        if await self._request(build_conn(self._callsign, self._module)):
-            self._update(state=LinkState.LINKED, mode="conn-fallback", refused_reason=None)
-            return True
-        self._refused_reason = f"the reflector refused module {self._module}"
-        return False
+        """Link in the wanted mode; False when refused. Silence is never a refusal: the link keeps asking, backing off.
 
-    async def _request(self, packet: bytes) -> bool:
-        """Send ``packet`` every ``retry_s`` until ``ACKN`` (True) or ``NACK`` (False)."""
-        reply: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+        Disarmed with ``lstn_fallback`` on, a reflector that ignores ``LSTN`` for ``silent_tries`` sends is asked with
+        ``CONN``; if that goes unanswered too, the link alternates between the two until one is answered.
+        """
+        while True:
+            self._poked.clear()
+            if self._talk:
+                answer = await self._request(build_conn(self._callsign, self._module))
+                if answer == "poked":
+                    continue
+                if answer == "ACKN":
+                    self._update(state=LinkState.LINKED, mode="talk", refused_reason=None)
+                    return True
+                self._refused_reason = f"the reflector refused module {self._module}"
+                return False
+            if not (self._lstn_fallback and self._lstn_ignored):
+                tries = self._timers.silent_tries if self._lstn_fallback else None
+                answer = await self._request(build_lstn(self._callsign, self._module), tries)
+                if answer == "poked":
+                    continue
+                if answer == "ACKN":
+                    self._lstn_ignored = False
+                    self._update(state=LinkState.LINKED, mode="listen", refused_reason=None, fallback_reason=None)
+                    return True
+                if answer == "NACK" and not self._lstn_fallback:
+                    self._refused_reason = f"the reflector refused a listen-only link to module {self._module}"
+                    return False
+                ignored = answer == "silent"
+                reason = (
+                    "the reflector did not answer a listen-only link request"
+                    if ignored
+                    else "the reflector refused a listen-only link"
+                )
+            else:
+                ignored, reason = True, self._fallback_reason
+            answer = await self._request(build_conn(self._callsign, self._module), self._timers.silent_tries)
+            if answer == "poked":
+                continue
+            if answer == "ACKN":
+                self._lstn_ignored = ignored
+                self._update(state=LinkState.LINKED, mode="conn-fallback", refused_reason=None, fallback_reason=reason)
+                return True
+            if answer == "NACK":
+                self._refused_reason = f"the reflector refused module {self._module}"
+                return False
+            self._lstn_ignored = False  # CONN unanswered too: the reflector may be down, so ask with LSTN again
+
+    def _backoff(self) -> float:
+        """The wait before the next resend, then double it for the one after, up to ``retry_max_s``."""
+        wait = self._wait_s
+        self._wait_s = min(wait * 2, self._timers.retry_max_s)
+        return wait
+
+    async def _request(self, packet: bytes, tries: int | None = None) -> str:
+        """Send ``packet`` until answered, waiting longer after each silence; ``tries`` caps the sends.
+
+        Returns ``"ACKN"`` or ``"NACK"``; ``"silent"`` after ``tries`` unanswered sends; ``"poked"`` when the wanted
+        mode changed meanwhile. An answer resets the wait to ``retry_s``.
+        """
+        loop = asyncio.get_running_loop()
+        reply: asyncio.Future[str] = loop.create_future()
+        poked = asyncio.ensure_future(self._poked.wait())
         self._reply = reply
+        sent = 0
         try:
-            while True:
+            while tries is None or sent < tries:
                 self._send_control(packet)
-                done, _ = await asyncio.wait({reply}, timeout=self._timers.retry_s)
-                if done:
-                    return reply.result() == "ACKN"
+                sent += 1
+                done, _ = await asyncio.wait(
+                    {reply, poked}, timeout=self._backoff(), return_when=asyncio.FIRST_COMPLETED
+                )
+                if reply in done:
+                    self._wait_s = self._timers.retry_s
+                    return reply.result()
+                if poked in done:
+                    self._wait_s = self._timers.retry_s
+                    return "poked"
+            return "silent"
         finally:
             self._reply = None
+            poked.cancel()
 
     async def _watch(self) -> None:
         """Keep the link alive with our own ``PONG``; return when it goes quiet for ``dead_s`` or the reflector drops us."""
