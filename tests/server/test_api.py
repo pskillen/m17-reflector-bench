@@ -114,6 +114,7 @@ def test_status_then_a_stream_is_recorded_and_streamed(fake_reflector, tmp_path:
             status = (await c.get("/api/status")).json()
             [link] = status["links"]
             assert link["id"] == "m17-tst" and link["state"] == "linked" and link["status"]["mode"] == "listen"
+            assert 0 <= link["last_packet_age_s"] < 5
             assert status["operator_callsign"] == "N0CALL" and status["recordings"] == 0
             assert {d["name"] for d in status["decoders"]} == {"c2fx", "libcodec2"}
 

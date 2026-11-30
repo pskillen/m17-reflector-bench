@@ -68,6 +68,24 @@ def test_a_stream_is_recorded_and_announced(fake_reflector, tmp_path: Path) -> N
     assert close["src"] == "N0CALL" and close["dst"] == "BROADCAST"
     [card] = daemon.store.list()
     assert card["id"] == close["id"] and card["link"] == "m17-tst" and card["self"] is True
+    zero = {"missing": 0, "repeats": 0, "conflicts": 0, "crc_fail": 0, "late": 0, "late_frames": 0}
+    assert close["counts"] == zero and close["duration_s"] > 0
+    # Each progress carries the classes of the packets since the last one, in arrival order, none twice.
+    classes = [c for e in events if e["type"] == "stream_progress" for c in e["classes"]]
+    assert classes and [fn for fn, _ in classes] == list(range(len(classes)))
+    assert {cls for _, cls in classes} == {"ok"}
+
+
+def test_progress_marks_the_frames_a_gap_skipped(fake_reflector, tmp_path: Path) -> None:
+    async def send(f):
+        packets = datagrams(0x5151)
+        await f.send_to_clients("T", packets[:10] + packets[13:], gap_s=0.01)  # frames 10-12 never arrive
+
+    _, events = asyncio.run(_run_daemon(fake_reflector(), tmp_path, capture=True, send=send))
+    classes = [c for e in events if e["type"] == "stream_progress" for c in e["classes"]]
+    assert [fn for fn, cls in classes if cls == "missing"] == [10, 11, 12]
+    assert [13, "gap"] in classes
+    assert events[-1]["counts"]["missing"] == 3 and events[-1]["whole"] is False
 
 
 def test_capture_off_announces_without_writing(fake_reflector, tmp_path: Path) -> None:

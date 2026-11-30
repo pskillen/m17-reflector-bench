@@ -29,7 +29,7 @@ from m17bench.links.client import CallsignError, ClientLink, link_callsign
 from m17bench.protocol.packets import FN_LAST, StreamPacket, classify
 from m17bench.store.clips import ClipError, ClipStore
 from m17bench.store.recordings import Derive, Recording, RecordingStore
-from m17bench.streams.analysis import analyse
+from m17bench.streams.analysis import analyse, classify_packets
 from m17bench.streams.assembler import Arrival, Assembler, Stream
 from m17bench.tx.echo import Echo
 from m17bench.tx.guard import FRAME_S, Guard, Refusal, Target, TxLimits
@@ -172,6 +172,32 @@ def _frames_so_far(stream: Stream) -> tuple[int, int]:
     return len(seen), max(seen) - min(seen) + 1 - len(seen)
 
 
+def _age_s(mono_ns: int | None) -> float | None:
+    """Seconds since a ``time.monotonic_ns()`` reading, for a page that cannot read this process's clock."""
+    return None if mono_ns is None else round((time.monotonic_ns() - mono_ns) / 1e9, 1)
+
+
+def _close_fields(report: dict, stream: Stream) -> dict:
+    """What a ``stream_close`` event says about the stream, from its report."""
+    frames = report["frames"]
+    return {
+        "src": report["src"],
+        "dst": report["dst"],
+        "frames": frames["ok"],
+        "whole": report["verdict"]["whole"],
+        "ended_by": stream.ended_by,
+        "duration_s": report["duration_s"],
+        "counts": {
+            "missing": len(frames["missing"]),
+            "repeats": frames["repeats"],
+            "conflicts": frames["conflicts"],
+            "crc_fail": frames["crc_fail"],
+            "late": frames["late"],
+            "late_frames": (report["timing"] or {}).get("late_frames", 0),
+        },
+    }
+
+
 class LinkRuntime:
     """One configured link while the daemon runs: a ``ClientLink``, an ``Assembler`` and a 200 ms tick task.
 
@@ -215,6 +241,7 @@ class LinkRuntime:
         self._tick: asyncio.Task[None] | None = None
         self._writes: set[asyncio.Task[None]] = set()
         self._progress_ns: dict[str, int] = {}
+        self._progress_sent: dict[str, int] = {}  # packets of each open stream already in a stream_progress
 
     @property
     def id(self) -> str:
@@ -280,6 +307,7 @@ class LinkRuntime:
         self.link = None
         self.assembler = None
         self._progress_ns.clear()
+        self._progress_sent.clear()
 
     def status(self) -> dict:
         link = status_json(self.link.status()) if self.link is not None else None
@@ -305,6 +333,7 @@ class LinkRuntime:
             "status": link,
             "error": self.error,
             "active_streams": active,
+            "last_packet_age_s": _age_s(link["last_packet_mono_ns"]) if link else None,
         }
 
     def target(self) -> Target:
@@ -363,8 +392,21 @@ class LinkRuntime:
             return
         self._progress_ns[key] = t_mono_ns
         frames, missing = _frames_so_far(stream)
+        packets = classify_packets(stream)  # a packet's class never changes once later packets arrive
+        classes: list[list] = []
+        for pc in packets[self._progress_sent.get(key, 0) :]:
+            classes.extend([fn, "missing"] for fn in pc.missing)
+            classes.append([pc.frame_number, pc.cls])
+        self._progress_sent[key] = len(packets)
         self.events.publish(
-            {"type": "stream_progress", "link": self.id, "stream": key, "frames": frames, "missing": missing}
+            {
+                "type": "stream_progress",
+                "link": self.id,
+                "stream": key,
+                "frames": frames,
+                "missing": missing,
+                "classes": classes,
+            }
         )
 
     async def _tick_loop(self) -> None:
@@ -389,6 +431,7 @@ class LinkRuntime:
     async def _write_and_announce(self, stream: Stream) -> None:
         key = _stream_key(self.id, stream)
         self._progress_ns.pop(key, None)
+        self._progress_sent.pop(key, None)
         src = stream.packets[0].packet.lsd.src_call
         only = self._only()
         record = self.capture and (not only or src in only)
@@ -407,34 +450,12 @@ class LinkRuntime:
                 log.exception("could not write a recording for %s", key)
                 record = False
             else:
-                report = rec.report
-                self.events.publish(
-                    {
-                        **event,
-                        "recorded": True,
-                        "id": rec.id,
-                        "src": report["src"],
-                        "dst": report["dst"],
-                        "frames": report["frames"]["ok"],
-                        "whole": report["verdict"]["whole"],
-                        "ended_by": stream.ended_by,
-                    }
-                )
+                self.events.publish({**event, "recorded": True, "id": rec.id, **_close_fields(rec.report, stream)})
                 if self.on_recording is not None:
                     self.on_recording(rec)
                 return
         report = analyse(stream, module=self.module)
-        self.events.publish(
-            {
-                **event,
-                "recorded": False,
-                "src": report["src"],
-                "dst": report["dst"],
-                "frames": report["frames"]["ok"],
-                "whole": report["verdict"]["whole"],
-                "ended_by": stream.ended_by,
-            }
-        )
+        self.events.publish({**event, "recorded": False, **_close_fields(report, stream)})
 
 
 # -- the daemon ---------------------------------------------------------------------------------------------------

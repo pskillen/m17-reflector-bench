@@ -94,6 +94,7 @@ class LinkOut(BaseModel):
     status: LinkStatusOut | None
     error: str | None
     active_streams: list[ActiveStream]
+    last_packet_age_s: float | None = Field(None, description="seconds since the last datagram from the reflector")
 
 
 class LinkIn(BaseModel):
