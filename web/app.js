@@ -1,5 +1,6 @@
 // The page: a hash router over the screens in SCREENS (`#/live` by default; an unknown route shows Live). What follows
-// the screen's id (`#/recording/<id>`) reaches the view as `args`.
+// the screen's id (`#/recording/<id>`) reaches the view as `args`, and what follows a `?` (`#/send?clip=…`) as
+// `query` (URLSearchParams).
 import htm from "htm";
 import { h, render } from "preact";
 import { useEffect, useState } from "preact/hooks";
@@ -29,6 +30,11 @@ export function routeArgs(hash) {
   });
 }
 
+export function routeQuery(hash) {
+  const at = hash.indexOf("?");
+  return new URLSearchParams(at < 0 ? "" : hash.slice(at + 1));
+}
+
 function App() {
   const [hash, setHash] = useState(location.hash);
   useEffect(() => {
@@ -39,8 +45,9 @@ function App() {
   const screen = route(hash);
   const View = screen.view;
   const args = routeArgs(hash);
-  const key = [screen.id, ...args].join("/");
-  return html`<${Shell} active=${screen.parent ?? screen.id}><${View} key=${key} args=${args} /><//>`;
+  const query = routeQuery(hash);
+  const key = [screen.id, ...args].join("/") + "?" + query;
+  return html`<${Shell} active=${screen.parent ?? screen.id}><${View} key=${key} args=${args} query=${query} /><//>`;
 }
 
 render(html`<${App} />`, document.querySelector("#m17bench"));

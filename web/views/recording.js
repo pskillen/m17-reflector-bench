@@ -71,6 +71,7 @@ function Header({ card, report }) {
       ${report.ended_by && html`<span>ended by ${report.ended_by.replace(/_/g, " ")}</span>`}
     </div>
     <p class="muted small mono rec-id">${card.id}</p>
+    <p><a href=${"#/send?clip=" + encodeURIComponent("rec:" + card.id)} data-test="rec-send-again">Send again</a></p>
   </header>`;
 }
 

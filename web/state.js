@@ -21,6 +21,9 @@ export const recordingEvent = signal(null);
 export const heard = signal({});
 // When this page first saw the current send (tx.current.id), for the TX band's elapsed seconds.
 export const txSeen = signal(null);
+// The last send this page saw start: the send_started body plus `at` (browser ms) and `finished` (the send_finished
+// body, or null while it runs).
+export const lastSend = signal(null);
 // Browser-clock milliseconds when arming ends (from remaining_s, so a skewed phone clock still agrees).
 export const armedUntil = signal(null);
 
@@ -106,6 +109,14 @@ export function applyEvent(event) {
       case "recording_deleted":
         recordingEvent.value = event;
         break;
+      case "send_started":
+        lastSend.value = { ...event, at: Date.now(), finished: null };
+        break;
+      case "send_finished": {
+        const last = lastSend.peek();
+        if (last?.send === event.send) lastSend.value = { ...last, finished: event };
+        break;
+      }
       case "tx_state": {
         const { type, utc, ...state } = event;
         setTx(state);

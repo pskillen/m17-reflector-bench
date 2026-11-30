@@ -331,3 +331,15 @@ main { flex: 1; min-width: 0; padding: 1rem; max-width: 70rem; }
 .danger { margin-top: 1rem; padding-top: 0.8rem; border-top: 1px solid var(--line); }
 .danger p { margin: 0 0 0.5rem; }
 button.delete { color: var(--error); border-color: var(--error); }
+
+/* Send */
+.send { display: flex; flex-direction: column; gap: 1rem; }
+.send h2 { margin: 0 0 0.5rem; font-size: 1rem; }
+.send label { display: inline-flex; flex-direction: column; gap: 0.15rem; color: var(--muted); font-size: 0.9em; }
+.send label.toggle { flex-direction: row; margin-top: 0.5rem; }
+.send select, .send input:not([type="checkbox"]) { max-width: 100%; }
+.send audio { width: 100%; margin: 0.5rem 0; }
+.send details { margin-top: 0.6rem; }
+.send summary { cursor: pointer; color: var(--muted); }
+.send .rows { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.3rem; }
+button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
