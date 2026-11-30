@@ -118,3 +118,16 @@ The page uses relative URLs only, so it works under any base path. Its live feed
 that set `Origin`, but a browser's `EventSource` sends none, so from a browser on the public URL it is refused by the
 Origin rule; the page never uses it. Arm and Send stay greyed out unless `access.transmit` is true; Stop and Disarm
 always work.
+
+## Decisions
+
+- **The public URL serves the web view and nothing else.** It uses a session cookie, set once by the pairing link
+  (`m17bench pair`); there is no Bearer token and no `?t=` except on that link. Writes and the websocket must carry the
+  matching `Origin`, and an explicit allow-list of routes decides what is reachable at all.
+- **Arming and sending from it are off unless `http.public_allow_transmit` is set** (default off). Stop, Disarm and
+  turning echo off always work.
+- **The agent API (Bearer token) is for loopback and the LAN.** Scripts and the CLI use it there, never through the
+  public URL.
+
+Why: the owner is the only user, already sits behind their own access gateway, and wants the full web view from a
+phone without putting the agent API on the internet.
