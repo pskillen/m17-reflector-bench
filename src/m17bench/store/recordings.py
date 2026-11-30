@@ -16,9 +16,10 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from m17bench.protocol.lsd import Lsd, decode_meta
 from m17bench.protocol.packets import StreamPacket
 from m17bench.store.paths import PathError, inside
-from m17bench.streams.analysis import analyse, codec_frames
+from m17bench.streams.analysis import analyse, classify_packets, codec_frames
 from m17bench.streams.assembler import Arrival, Received, Stream
 
 PACKETS = "packets.ndjson"
@@ -88,6 +89,66 @@ def load_stream(recording_dir: Path) -> Stream:
         raise ValueError(f"{recording_dir} holds no packets")
     first = packets[0]
     return Stream(card.get("link", "unknown"), first.arrival.peer, first.packet.sid, packets, ended_by)
+
+
+def issue_counts(report: dict) -> dict:
+    """The per-kind counts the web view's badges show, from a report: missing frames, repeats, conflicts, CRC
+    failures, out-of-order (``late``) frames and frames more than 60 ms late (``late_frames``)."""
+    frames = report["frames"]
+    return {
+        "missing": len(frames["missing"]),
+        "repeats": frames["repeats"],
+        "conflicts": frames["conflicts"],
+        "crc_fail": frames["crc_fail"],
+        "late": frames["late"],
+        "late_frames": (report.get("timing") or {}).get("late_frames", 0),
+    }
+
+
+def _lsd_json(index: int, lsd: Lsd) -> dict:
+    stream_type = lsd.stream_type
+    return {
+        "index": index,
+        "dst": lsd.dst_call,
+        "src": lsd.src_call,
+        "type": {
+            "raw": f"0x{stream_type.raw:04X}",
+            "mode": stream_type.mode,
+            "data": stream_type.data,
+            "encryption": stream_type.encryption,
+            "can": stream_type.can,
+            "signed": stream_type.signed,
+        },
+        "meta": decode_meta(stream_type, lsd.meta),
+    }
+
+
+def frame_detail(recording_dir: Path) -> dict:
+    """Every received packet of a recording with its class, and the LSDs it carried (the first and each change).
+
+    ``t_ms`` is the arrival time after the first packet's, to 0.1 ms; ``payload`` is the 16-byte payload in hex."""
+    stream = load_stream(recording_dir)
+    first_ns = stream.packets[0].arrival.t_mono_ns
+    frames, lsds = [], []
+    for pc in classify_packets(stream):
+        received = stream.packets[pc.index]
+        packet = received.packet
+        frames.append(
+            {
+                "index": pc.index,
+                "fn": pc.frame_number,
+                "cls": pc.cls,
+                "slot": pc.slot,
+                "missing": list(pc.missing),
+                "t_ms": round((received.arrival.t_mono_ns - first_ns) / 1e6, 1),
+                "payload": packet.payload.hex(),
+                "lsd_change": pc.lsd_change,
+                "lsd_change_illegal": pc.lsd_change_illegal,
+            }
+        )
+        if packet.crc_ok and pc.cls not in ("auth", "sig") and (not lsds or pc.lsd_change):
+            lsds.append(_lsd_json(pc.index, packet.lsd))
+    return {"frames": frames, "lsd": lsds}
 
 
 def _build_report(
@@ -229,11 +290,23 @@ class RecordingStore:
                 out.append(path)
         return out
 
-    def list(self, *, since: str | None = None, src: str | None = None, issues: bool | None = None) -> list[dict]:
+    def list(
+        self,
+        *,
+        since: str | None = None,
+        src: str | None = None,
+        issues: bool | None = None,
+        link: str | None = None,
+        ours: bool | None = None,
+        label: str | None = None,
+    ) -> list[dict]:
         """Cards, newest first. ``since`` is an ISO 8601 UTC prefix such as ``2026-11-29`` or ``2026-11-29T15:00``.
 
-        ``issues=True`` keeps recordings that are not whole, ``False`` only whole ones.
+        ``issues=True`` keeps recordings that are not whole, ``False`` only whole ones. ``link`` is a link id.
+        ``ours=True`` keeps what this bench sent (``sent_by`` set), ``False`` the rest. ``label`` keeps cards whose
+        label or one of whose tags contains it, ignoring case.
         """
+        needle = label.strip().casefold() if label is not None else None
         cards = []
         for path in self._dirs():
             card = _read_json(path / CARD)
@@ -242,6 +315,12 @@ class RecordingStore:
             if src is not None and (card.get("src") or "").upper() != src.strip().upper():
                 continue
             if issues is not None and bool(card.get("whole")) == issues:
+                continue
+            if link is not None and card.get("link") != link:
+                continue
+            if ours is not None and bool(card.get("sent_by")) != ours:
+                continue
+            if needle and not any(needle in (t or "").casefold() for t in [card.get("label"), *card.get("tags", [])]):
                 continue
             cards.append(card)
         cards.sort(key=lambda c: (c.get("started_utc") or "", c["id"]), reverse=True)

@@ -26,6 +26,7 @@ from m17bench.server.auth import AuthMiddleware, public_refusal
 from m17bench.server.runtime import pairing_url, public_pairing_url
 from m17bench.server.static import create_router, import_map_hash, web_dir
 from m17bench.store.paths import PathError, inside
+from m17bench.store.recordings import frame_detail, issue_counts
 from m17bench.tx.guard import Refusal
 from m17bench.version import __version__
 
@@ -273,6 +274,31 @@ class RecordingList(BaseModel):
     recordings: list[Card]
 
 
+class FrameOut(BaseModel):
+    index: int = Field(description="the packet's place in arrival order")
+    fn: int = Field(description="frame number, end bit cleared")
+    cls: str = Field(description="ok, wrap, gap, repeat, conflict, late, crc_fail, trailer, auth or sig")
+    slot: int | None = Field(description="unwrapped frame index; null for trailers, auth and sig")
+    missing: list[int] = Field(description="the frame numbers a gap skipped")
+    t_ms: float = Field(description="arrival after the first packet, in milliseconds")
+    payload: str = Field(description="the 16-byte payload in hex")
+    lsd_change: bool
+    lsd_change_illegal: bool
+
+
+class LsdOut(BaseModel):
+    index: int = Field(description="the packet that carried this LSD first")
+    dst: str
+    src: str
+    type: dict[str, Any]
+    meta: dict[str, Any]
+
+
+class FramesOut(BaseModel):
+    frames: list[FrameOut]
+    lsd: list[LsdOut] = Field(description="the first LSD and every change")
+
+
 class PairOut(BaseModel):
     url: str
 
@@ -336,6 +362,15 @@ def _folder(daemon: Daemon, rec_id: str) -> Path:
         return daemon.store.path_of(rec_id)
     except KeyError:
         raise DaemonError("no such recording", 404) from None
+
+
+def _with_counts(daemon: Daemon, card: dict) -> dict:
+    """A listed card with ``counts`` (the badge counts, as on ``stream_close``) from its report, when it has one."""
+    try:
+        report = daemon.store.get(card["id"]).report
+        return {**card, "counts": issue_counts(report)}
+    except (KeyError, OSError, ValueError):
+        return card
 
 
 def _sse(event: dict) -> str:
@@ -559,11 +594,15 @@ def create_app(
         since: str | None = None,
         src: str | None = None,
         issues: bool | None = None,
+        link: str | None = None,
+        ours: bool | None = None,
+        label: str | None = None,
         limit: int = Query(100, ge=1, le=MAX_LIMIT),
         offset: int = Query(0, ge=0),
     ) -> dict:
-        cards = daemon.store.list(since=since, src=src, issues=issues)
-        return {"total": len(cards), "offset": offset, "limit": limit, "recordings": cards[offset : offset + limit]}
+        cards = daemon.store.list(since=since, src=src, issues=issues, link=link, ours=ours, label=label)
+        page = [_with_counts(daemon, card) for card in cards[offset : offset + limit]]
+        return {"total": len(cards), "offset": offset, "limit": limit, "recordings": page}
 
     @app.post("/api/recordings/prune", response_model=PruneOut, responses=ERRORS)
     async def prune_recordings(body: PruneIn | None = None) -> dict:
@@ -594,6 +633,10 @@ def create_app(
         if not path.is_file():
             raise StarletteHTTPException(404)
         return FileResponse(path, media_type=FILE_TYPES[suffix], headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/recordings/{rec_id}/frames", response_model=FramesOut, responses=ERRORS)
+    async def get_frames(rec_id: str) -> dict:
+        return await asyncio.to_thread(frame_detail, _folder(daemon, rec_id))
 
     @app.patch("/api/recordings/{rec_id}", response_model=Card, responses=ERRORS)
     async def patch_recording(rec_id: str, body: RecordingPatch) -> dict:

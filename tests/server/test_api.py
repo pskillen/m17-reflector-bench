@@ -13,6 +13,7 @@ from pathlib import Path
 import httpx
 import pytest
 from server._server_helpers import app_routes, datagrams, wait_until, write_config
+from streams._streams_helpers import clean, make_stream
 
 from m17bench.cli import build_parser
 from m17bench.cli._common import CliError
@@ -167,6 +168,57 @@ def test_status_then_a_stream_is_recorded_and_streamed(fake_reflector, tmp_path:
     run(body())
 
 
+def test_recording_filters_counts_and_frames(fake_reflector, tmp_path: Path) -> None:
+    async def body() -> None:
+        async with serving(fake_reflector(), tmp_path) as bench, bench.client() as c:
+            store = RecordingStore(bench.data)
+            # FN 10 dropped, FN 20 arriving twice: one gap, one repeat.
+            items = [item for item in clean(30) if item[0].frame_number != 10]
+            twice = next(i for i, (p, _) in enumerate(items) if p.frame_number == 20)
+            items.insert(twice + 1, (items[twice][0], items[twice][1] + 3))
+            rough = store.write(make_stream(items), link="m17-tst", module="T")
+            sent = store.write(
+                make_stream([(p, t + 60_000) for p, t in clean(30)]), link="m17-other", module="T", sent_by="s1"
+            )
+            store.label(rough.id, label="Bench test")
+
+            async def ids(**params) -> list[str]:
+                r = await c.get("/api/recordings", params=params)
+                assert r.status_code == 200
+                return [card["id"] for card in r.json()["recordings"]]
+
+            assert await ids() == [sent.id, rough.id]
+            assert await ids(link="m17-tst") == [rough.id]
+            assert await ids(ours="true") == [sent.id]
+            assert await ids(ours="false") == [rough.id]
+            assert await ids(label="bench TEST") == [rough.id]
+            assert await ids(issues="true") == [rough.id]
+            listing = (await c.get("/api/recordings")).json()["recordings"]
+            counts = {card["id"]: card["counts"] for card in listing}
+            assert counts[rough.id]["missing"] == 1 and counts[rough.id]["repeats"] == 1
+            assert counts[sent.id]["missing"] == 0
+
+            r = await c.get(f"/api/recordings/{rough.id}/frames")
+            assert r.status_code == 200
+            detail = r.json()
+            frames = detail["frames"]
+            assert len(frames) == len(items)
+            gap = [f for f in frames if f["cls"] == "gap"]
+            assert [(f["fn"], f["missing"]) for f in gap] == [(11, [10])]
+            assert [f["fn"] for f in frames if f["cls"] == "repeat"] == [20]
+            assert [f["cls"] for f in frames][-1] == "trailer"
+            assert frames[0]["t_ms"] == 0.0 and frames[1]["t_ms"] == 40.0
+            assert frames[0]["payload"] == items[0][0].payload.hex()
+            [lsd] = detail["lsd"]
+            assert lsd["index"] == 0 and lsd["src"] == "N0CALL" and lsd["dst"] == "BROADCAST"
+            assert lsd["type"]["mode"] == "stream" and lsd["meta"]["kind"]
+
+            assert (await c.get("/api/recordings/20990101T000000.000Z-T-0000/frames")).status_code == 404
+            assert (await c.get("/api/recordings/nonsense/frames")).status_code == 404
+
+    run(body())
+
+
 def test_capture_off_announces_but_does_not_record(fake_reflector, tmp_path: Path) -> None:
     async def body() -> None:
         async with serving(fake_reflector(), tmp_path) as bench, bench.client() as c:
@@ -236,6 +288,7 @@ def test_link_routes_and_errors(fake_reflector, tmp_path: Path) -> None:
                 ("GET", "/api/recordings"),
                 ("GET", "/api/recordings/{rec_id}"),
                 ("GET", "/api/recordings/{rec_id}/report"),
+                ("GET", "/api/recordings/{rec_id}/frames"),
                 ("GET", "/api/recordings/{rec_id}/files/{name}"),
                 ("PATCH", "/api/recordings/{rec_id}"),
                 ("DELETE", "/api/recordings/{rec_id}"),

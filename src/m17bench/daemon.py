@@ -28,7 +28,7 @@ from m17bench.links.base import LinkState, LinkStatus, LinkTimers
 from m17bench.links.client import CallsignError, ClientLink, link_callsign
 from m17bench.protocol.packets import FN_LAST, StreamPacket, classify
 from m17bench.store.clips import ClipError, ClipStore
-from m17bench.store.recordings import Derive, Recording, RecordingStore
+from m17bench.store.recordings import Derive, Recording, RecordingStore, issue_counts
 from m17bench.streams.analysis import analyse, classify_packets
 from m17bench.streams.assembler import Arrival, Assembler, Stream
 from m17bench.tx.echo import Echo
@@ -187,14 +187,7 @@ def _close_fields(report: dict, stream: Stream) -> dict:
         "whole": report["verdict"]["whole"],
         "ended_by": stream.ended_by,
         "duration_s": report["duration_s"],
-        "counts": {
-            "missing": len(frames["missing"]),
-            "repeats": frames["repeats"],
-            "conflicts": frames["conflicts"],
-            "crc_fail": frames["crc_fail"],
-            "late": frames["late"],
-            "late_frames": (report["timing"] or {}).get("late_frames", 0),
-        },
+        "counts": issue_counts(report),
     }
 
 

@@ -66,7 +66,7 @@ PUBLIC_ROUTES = tuple(
         ("PUT", r"/api/links/[^/]+/capture", "web"),
         ("GET", r"/api/recordings", "web"),
         ("GET PATCH DELETE", r"/api/recordings/[^/]+", "web"),
-        ("GET", r"/api/recordings/[^/]+/report", "web"),
+        ("GET", r"/api/recordings/[^/]+/(report|frames)", "web"),
         ("GET", r"/api/recordings/[^/]+/files/[^/]+", "web"),
         ("POST", r"/api/recordings/prune", "web"),
         ("POST", r"/api/token/rotate", "web"),

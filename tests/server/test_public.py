@@ -53,6 +53,7 @@ ROUTES = {
     ("GET", "/api/recordings"): "web",
     ("GET", "/api/recordings/{rec_id}"): "web",
     ("GET", "/api/recordings/{rec_id}/report"): "web",
+    ("GET", "/api/recordings/{rec_id}/frames"): "web",
     ("GET", "/api/recordings/{rec_id}/files/{name}"): "web",
     ("PATCH", "/api/recordings/{rec_id}"): "web",
     ("DELETE", "/api/recordings/{rec_id}"): "web",
