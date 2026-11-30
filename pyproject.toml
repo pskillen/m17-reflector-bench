@@ -23,6 +23,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest", "ruff"]
+e2e = ["playwright>=1.65,<2"]
 
 [project.scripts]
 m17bench = "m17bench.cli:main"
