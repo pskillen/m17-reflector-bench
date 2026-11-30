@@ -29,6 +29,8 @@ checkout, then set `codec.c2fx_cli`) or a system libcodec2; `uv run m17bench dec
 
 `uv run m17bench serve` runs the daemon for every configured link; `serve --lan <address>` and `m17bench pair` open
 it to a phone on the LAN, over HTTPS with the bench's own CA (see [LAN access](docs/features/lan-access/README.md)).
+Keep it off the internet; the only exception is the opt-in
+[public URL behind Cloudflare Access](docs/features/public-access/README.md).
 
 Sending a test stream: set `operator_callsign`, then `uv run m17bench arm` and `uv run m17bench send builtin:tone
 --wait` with the daemon running; every send goes through the transmit guard and is kept as a self recording. Read
