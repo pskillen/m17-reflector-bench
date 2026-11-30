@@ -51,6 +51,9 @@ m17bench = "m17bench.cli:main"
 [tool.hatch.version]
 path = "src/m17bench/version.py"
 
+[tool.hatch.build.targets.sdist]
+exclude = ["/tests", "/AGENTS.md", "/CLAUDE.md", "/tmp", "/.claude"]
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/m17bench"]
 
