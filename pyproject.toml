@@ -4,12 +4,26 @@ build-backend = "hatchling.build"
 
 [project]
 name = "m17-reflector-bench"
-version = "0.0.0"
+dynamic = ["version"]
 description = "A bench tool for watching, recording and testing M17 reflectors"
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
 license-files = ["LICENSE"]
+authors = [{ name = "Patrick Skillen" }]
+keywords = ["m17", "reflector", "ham radio", "amateur radio", "codec2", "testing"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Environment :: Web Environment",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Communications :: Ham Radio",
+]
 dependencies = [
     "fastapi",
     "uvicorn[standard]",
@@ -25,8 +39,17 @@ dependencies = [
 dev = ["pytest", "ruff"]
 e2e = ["playwright>=1.65,<2"]
 
+[project.urls]
+Homepage = "https://github.com/pskillen/m17-reflector-bench"
+Source = "https://github.com/pskillen/m17-reflector-bench"
+Issues = "https://github.com/pskillen/m17-reflector-bench/issues"
+Changelog = "https://github.com/pskillen/m17-reflector-bench/blob/main/CHANGELOG.md"
+
 [project.scripts]
 m17bench = "m17bench.cli:main"
+
+[tool.hatch.version]
+path = "src/m17bench/version.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/m17bench"]

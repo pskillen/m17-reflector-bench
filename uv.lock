@@ -436,7 +436,6 @@ wheels = [
 
 [[package]]
 name = "m17-reflector-bench"
-version = "0.0.0"
 source = { editable = "." }
 dependencies = [
     { name = "cryptography" },
