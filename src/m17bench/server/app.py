@@ -236,6 +236,69 @@ class EchoOut(BaseModel):
     recent: list[dict[str, Any]] = Field([], description="the last ten echo outcomes, newest first")
 
 
+class CaptureSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    only_sources: list[str] | None = Field(None, description="record only these sources; empty: every source")
+    retention_days: int | None = Field(None, description="delete recordings older than this; null: keep them")
+    max_gb: float | None = Field(None, description="delete the oldest recordings above this size; null: no limit")
+
+
+class TxSettingsIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    arm_minutes: float | None = Field(None, description="how long arming lasts by default, 1 to 240")
+    max_stream_s: float | None = Field(None, description="the longest stream sent, 1 to 120 seconds")
+
+
+class TxSettingsOut(BaseModel):
+    arm_minutes: float
+    max_stream_s: float
+    public_ok: list[str] = Field(description="public reflectors sending was armed for (grows only by arming)")
+
+
+class LimitsOut(BaseModel):
+    """The fixed transmit limits (constants, not settings)."""
+
+    spacing_s: float
+    duty_fraction: float
+    duty_window_s: float
+    max_per_hour: int
+    busy_quiet_s: float
+    busy_wait_s: float
+
+
+class HttpOut(BaseModel):
+    """The listener, as it runs (read-only: change it in the config file and restart)."""
+
+    bind: str
+    port: int | None
+    tls: bool
+    public_url: str | None
+    public_allow_transmit: bool
+
+
+class SettingsIn(BaseModel):
+    """Settings changes; only the fields given change. Refused (409) while sending is armed or a stream is going out."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    operator_callsign: str | None = Field(None, description="your callsign; a change relinks every running link")
+    link_suffix: str | None = Field(None, description="one M17 character after the padded callsign when linking")
+    capture: CaptureSettings | None = None
+    tx: TxSettingsIn | None = None
+
+
+class SettingsOut(BaseModel):
+    operator_callsign: str | None
+    link_suffix: str
+    capture: CaptureSettings
+    tx: TxSettingsOut
+    limits: LimitsOut
+    http: HttpOut
+    notes: list[str] = Field([], description="what the change did besides itself (an echo setting lowered)")
+
+
 class AccessOut(BaseModel):
     public: bool = Field(description="the request came through the public URL")
     transmit: bool = Field(
@@ -616,6 +679,27 @@ def create_app(
         if _no_transmit(request) and not (set(changes) == {"enabled"} and changes["enabled"] is False):
             return public_refusal("public_transmit")
         return await daemon.update_echo(changes)
+
+    # -- settings -------------------------------------------------------------------------------------------------
+
+    def _settings() -> dict:
+        http = {
+            "bind": app.state.bind,
+            "port": app.state.port,
+            "tls": app.state.tls,
+            "public_url": public_url,
+            "public_allow_transmit": public_transmit,
+        }
+        return {**daemon.settings(), "http": http}
+
+    @app.get("/api/settings", response_model=SettingsOut, responses=ERRORS)
+    async def get_settings() -> dict:
+        return _settings()
+
+    @app.put("/api/settings", response_model=SettingsOut, responses=ERRORS)
+    async def change_settings(body: SettingsIn) -> dict:
+        changed = await daemon.update_settings(body.model_dump(exclude_unset=True))
+        return {**_settings(), "notes": changed["notes"]}
 
     # -- clips ----------------------------------------------------------------------------------------------------
     # Storing or hearing a clip sends nothing: these are all ``web`` routes on the public URL.

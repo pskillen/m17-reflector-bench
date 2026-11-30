@@ -69,6 +69,37 @@ def normalise_public_url(value: Any) -> str | None:
     return f"https://{authority}/" + (f"{segments}/" if segments else "")
 
 
+def normalise_capture(raw: Any) -> dict:
+    """Capture settings with their defaults filled in and every field checked. Raises ``ConfigError``.
+
+    ``only_sources`` a list of callsigns (stored trimmed; empty: every source); ``retention_days`` a whole number,
+    0 or more, or null; ``max_gb`` a number, 0 or more, or null. Unknown fields are kept."""
+    if not isinstance(raw, dict):
+        raise ConfigError("capture must be a JSON object")
+    capture = {**_default_capture(), **raw}
+    sources = capture["only_sources"]
+    if not isinstance(sources, list) or not all(isinstance(s, str) and s.strip() for s in sources):
+        raise ConfigError("capture.only_sources must be a list of callsigns")
+    capture["only_sources"] = list(dict.fromkeys(s.strip() for s in sources))
+    for key in ("retention_days", "max_gb"):
+        value = capture[key]
+        kinds = (int,) if key == "retention_days" else (int, float)
+        if value is not None and (isinstance(value, bool) or not isinstance(value, kinds) or value < 0):
+            what = "a whole number" if key == "retention_days" else "a number"
+            raise ConfigError(f"capture.{key} must be {what}, 0 or more, or null")
+    return capture
+
+
+TX_RANGES = {"arm_minutes": (1, 240), "max_stream_s": (1, 120)}
+
+
+def check_tx_setting(key: str, value: Any) -> None:
+    """Raise ``ConfigError`` unless ``value`` is in range for ``tx.<key>`` (``TX_RANGES``)."""
+    low, high = TX_RANGES[key]
+    if not _number(value) or not low <= value <= high:
+        raise ConfigError(f"tx.{key} must be a number from {low} to {high}")
+
+
 def default_tx() -> dict:
     """Transmit settings. Arming is never stored: the bench always starts disarmed."""
     return {"arm_minutes": 30, "max_stream_s": 30, "public_ok": []}
@@ -219,14 +250,10 @@ def load_config(path: Path) -> Config:
     if "data_dir" in raw:
         config.data_dir = Path(_expect(raw, "data_dir", (str,), path)).expanduser()
     if "capture" in raw:
-        config.capture = {**_default_capture(), **_expect(raw, "capture", (dict,), path)}
-        if not isinstance(config.capture["only_sources"], list):
-            raise ConfigError(f"{path}: capture.only_sources must be a list of callsigns")
-        for key in ("retention_days", "max_gb"):
-            value = config.capture[key]
-            kinds = (int,) if key == "retention_days" else (int, float)
-            if value is not None and (isinstance(value, bool) or not isinstance(value, kinds) or value < 0):
-                raise ConfigError(f"{path}: capture.{key} must be a number, 0 or more, or null")
+        try:
+            config.capture = normalise_capture(_expect(raw, "capture", (dict,), path))
+        except ConfigError as exc:
+            raise ConfigError(f"{path}: {exc}") from None
     if "codec" in raw:
         config.codec = {**_default_codec(), **_expect(raw, "codec", (dict,), path)}
     if "links" in raw:
@@ -259,10 +286,11 @@ def load_config(path: Path) -> Config:
             raise ConfigError(f"{path}: {exc}") from None
     if "tx" in raw:
         config.tx = {**default_tx(), **_expect(raw, "tx", (dict,), path)}
-        for key, low, high in (("arm_minutes", 1, 240), ("max_stream_s", 1, 120)):
-            value = config.tx[key]
-            if isinstance(value, bool) or not isinstance(value, int | float) or not low <= value <= high:
-                raise ConfigError(f"{path}: tx.{key} must be a number from {low} to {high}")
+        for key in TX_RANGES:
+            try:
+                check_tx_setting(key, config.tx[key])
+            except ConfigError as exc:
+                raise ConfigError(f"{path}: {exc}") from None
         hosts = config.tx["public_ok"]
         if not isinstance(hosts, list) or not all(isinstance(h, str) and h.strip() for h in hosts):
             raise ConfigError(f"{path}: tx.public_ok must be a list of reflector hosts")

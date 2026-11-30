@@ -72,6 +72,8 @@ ROUTES = {
     ("POST", "/api/tx/disarm"): "web",
     ("POST", "/api/tx/stop"): "web",
     ("PUT", "/api/echo"): "web",
+    ("GET", "/api/settings"): "web",
+    ("PUT", "/api/settings"): "web",
     ("POST", "/api/tx/arm"): "transmit",
     ("POST", "/api/sends"): "transmit",
     ("GET", "/api/openapi.json"): "refused",

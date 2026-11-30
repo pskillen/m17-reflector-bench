@@ -80,6 +80,7 @@ PUBLIC_ROUTES = tuple(
         ("GET", r"/api/events", "web"),
         ("GET", r"/api/ws", "web"),
         ("POST", r"/api/tx/(disarm|stop)", "web"),
+        ("GET PUT", r"/api/settings", "web"),  # a change is refused while armed or sending
         ("PUT", r"/api/echo", "web"),  # the route lets only {"enabled": false} through without transmit
         ("POST", r"/api/tx/arm", "transmit"),
         ("POST", r"/api/sends", "transmit"),

@@ -23,9 +23,18 @@ from pathlib import Path
 
 from m17bench.codec import available, make_derive
 from m17bench.codec.base import Decoder
-from m17bench.config import Config, ConfigError, normalise_link, save_config
+from m17bench.config import (
+    TX_RANGES,
+    Config,
+    ConfigError,
+    check_tx_setting,
+    normalise_capture,
+    normalise_link,
+    save_config,
+)
 from m17bench.links.base import LinkState, LinkStatus, LinkTimers
 from m17bench.links.client import CallsignError, ClientLink, link_callsign
+from m17bench.protocol.address import CLIENT_CALLSIGN_RE
 from m17bench.protocol.packets import FN_LAST, StreamPacket, classify
 from m17bench.store.clips import ClipError, ClipStore
 from m17bench.store.recordings import Derive, Recording, RecordingStore, issue_counts
@@ -58,6 +67,9 @@ MAX_REPEAT = 10
 RECENT_SENDS = 10
 STOP_WAIT_S = 2.0  # how long ``Daemon.stop`` lets a send end with its end-bit packet
 LINK_CHANGEABLE = ("module", "capture", "enabled", "lstn_fallback")
+SETTINGS_CHANGEABLE = ("operator_callsign", "link_suffix", "capture", "tx")
+CAPTURE_CHANGEABLE = ("only_sources", "retention_days", "max_gb")
+TX_CHANGEABLE = tuple(TX_RANGES)  # tx.public_ok grows only by arming with it
 PRUNE_EVERY_S = 3600.0
 
 
@@ -730,6 +742,102 @@ class Daemon:
         if set(changes) - {"enabled"}:
             self._save()
         return status
+
+    # -- settings -------------------------------------------------------------------------------------------------
+
+    def settings(self) -> dict:
+        """The settings the web view shows: the operator, capture and ``tx`` (changeable) and the fixed ``limits``."""
+        return {
+            "operator_callsign": self.cfg.operator_callsign,
+            "link_suffix": self.cfg.link_suffix,
+            "capture": {k: self.cfg.capture.get(k) for k in CAPTURE_CHANGEABLE},
+            "tx": {
+                **{k: self.cfg.tx[k] for k in TX_CHANGEABLE},
+                "public_ok": list(self.cfg.tx.get("public_ok", [])),
+            },
+            "limits": dataclasses.asdict(self.guard.limits),
+        }
+
+    async def update_settings(self, changes: dict) -> dict:
+        """Change any of ``operator_callsign``, ``link_suffix``, ``capture.*`` and ``tx.arm_minutes|max_stream_s``,
+        checked by the config's rules and saved. Refused (409) while sending is armed or a stream is going out. A new
+        callsign or suffix relinks every running link. An ``echo.max_s`` above a lowered ``tx.max_stream_s`` is
+        lowered to it and said in ``notes``. Returns ``settings()`` plus ``notes``; nothing changes on an error."""
+
+        def wrong(key: str, allowed: tuple[str, ...], value: object) -> dict:
+            if not isinstance(value, dict):
+                raise DaemonError(f"{key} must be a JSON object", 400)
+            unknown = set(value) - set(allowed)
+            if unknown:
+                raise DaemonError(
+                    f"only {', '.join(allowed)} can be changed in {key}, not {', '.join(sorted(unknown))}"
+                )
+            return value
+
+        unknown = set(changes) - set(SETTINGS_CHANGEABLE)
+        if unknown:
+            raise DaemonError(f"only {', '.join(SETTINGS_CHANGEABLE)} can be changed, not {', '.join(sorted(unknown))}")
+        state = self.guard.state()
+        if state["armed"] or state["current"] is not None or self.sending():
+            raise DaemonError(
+                "disarm first: settings cannot change while sending is armed or a stream is going out", 409
+            )
+
+        call, suffix = self.cfg.operator_callsign, self.cfg.link_suffix
+        if "operator_callsign" in changes:
+            value = changes["operator_callsign"]
+            if not isinstance(value, str) or not CLIENT_CALLSIGN_RE.fullmatch(value.strip().upper()):
+                raise DaemonError(f"{value!r} is not a callsign a reflector accepts", 400)
+            call = value.strip().upper()
+        if "link_suffix" in changes:
+            value = changes["link_suffix"]
+            if not isinstance(value, str):
+                raise DaemonError("the link suffix is one M17 character", 400)
+            suffix = value.strip().upper()
+        if call is not None and ("operator_callsign" in changes or "link_suffix" in changes):
+            try:
+                link_callsign(call, suffix)
+            except CallsignError as exc:
+                raise DaemonError(str(exc), 400) from None
+
+        capture = self.cfg.capture
+        if "capture" in changes:
+            try:
+                capture = normalise_capture({**capture, **wrong("capture", CAPTURE_CHANGEABLE, changes["capture"])})
+            except ConfigError as exc:
+                raise DaemonError(str(exc), 400) from None
+        tx = {k: self.cfg.tx[k] for k in TX_CHANGEABLE}
+        if "tx" in changes:
+            for key, value in wrong("tx", TX_CHANGEABLE, changes["tx"]).items():
+                try:
+                    check_tx_setting(key, value)
+                except ConfigError as exc:
+                    raise DaemonError(str(exc), 400) from None
+                tx[key] = value
+
+        notes = []
+        echo_max = self.echo.settings.get("max_s")
+        if isinstance(echo_max, int | float) and echo_max > tx["max_stream_s"]:
+            notes.append(
+                f"echo's longest stream was {echo_max:g} s: lowered to the new longest send, {tx['max_stream_s']:g} s"
+            )
+        relink = (call, suffix) != (self.cfg.operator_callsign, self.cfg.link_suffix)
+
+        self.cfg.operator_callsign, self.cfg.link_suffix = call, suffix
+        if capture is not self.cfg.capture:
+            self.cfg.capture.clear()
+            self.cfg.capture.update(capture)
+        self.cfg.tx.update(tx)  # in place: the guard reads this dict
+        if notes:
+            self.echo.settings["max_s"] = tx["max_stream_s"]  # the same dict as cfg.echo
+        self._save()
+        if relink:
+            for runtime in list(self.runtimes.values()):
+                if runtime.running:
+                    await runtime.stop()  # DISC
+                    with contextlib.suppress(DaemonError):
+                        await runtime.start()  # linked again under the new callsign
+        return {**self.settings(), "notes": notes}
 
     async def _tx_tick_loop(self) -> None:
         while True:
