@@ -67,9 +67,10 @@ unexpected failure is 500 `internal error` with the detail only in the daemon's 
 | `DELETE /api/links/{id}` | Stop and remove the link; 204 |
 | `POST /api/links/{id}/up` · `/down` | Start or stop the link now, without changing `enabled` in the config |
 | `PUT /api/links/{id}/capture` | `{"on": bool}`: write streams or only announce them; saved as the link's `capture` |
-| `GET /api/recordings` | `?since=<ISO UTC prefix>&src=<CALL>&issues=<bool>&limit=<1..500, default 100>&offset=<n>` → `{"total", "offset", "limit", "recordings": [card, ...]}`, newest first |
+| `GET /api/recordings` | `?since=<ISO UTC prefix>&src=<CALL>&issues=<bool>&link=<link id>&ours=<bool>&label=<text>&limit=<1..500, default 100>&offset=<n>` → `{"total", "offset", "limit", "recordings": [card, ...]}`, newest first. `ours=true` keeps what this bench sent (`sent_by` set), `false` the rest; `label` keeps cards whose label or a tag contains it, ignoring case. Each listed card also carries `counts` (as on `stream_close`) from its report |
 | `GET /api/recordings/{id}` | `{"card", "report"}` |
 | `GET /api/recordings/{id}/report` | The [report](report.md) alone (schema 1) |
+| `GET /api/recordings/{id}/frames` | Every received packet, in arrival order, rebuilt from `packets.ndjson`: `{"frames": [{"index", "fn", "cls", "slot", "missing", "t_ms", "payload", "lsd_change", "lsd_change_illegal"}], "lsd": [{"index", "dst", "src", "type", "meta"}]}`. `cls` and `slot` are the [report](report.md)'s classes (`slot` null for trailers, auth and sig), `missing` the frame numbers a gap skipped, `t_ms` the arrival after the first packet (0.1 ms), `payload` the 16 bytes in hex; `lsd` is the first LSD and each change (`type` decoded as in the report, `meta` with its `kind`, `hex` and any `text`). 404 for an unknown id |
 | `GET /api/recordings/{id}/files/{name}` | One file of the recording: `.wav` (`audio/wav`), `.json`, `.ndjson`, `.c2` (`application/octet-stream`). Any other name, a path, or a file that is not there is 404 |
 | `PATCH /api/recordings/{id}` | `{"label"?, "notes"?, "tags"?}`; an empty string clears a field. Answers the new card |
 | `DELETE /api/recordings/{id}` | Delete the recording; 204 |
