@@ -10,13 +10,17 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from itertools import combinations
-
-import numpy as np
+from typing import TYPE_CHECKING
 
 from m17bench.codec.base import Decoder
 
+if TYPE_CHECKING:  # numpy loads on first use, so the CLI starts without it
+    import numpy as np
+
 
 def _pcm(decoder: Decoder, frames: list[bytes | None]) -> np.ndarray:
+    import numpy as np
+
     data = decoder.decode_frames(frames)
     return np.frombuffer(data[: len(data) // 2 * 2], dtype="<i2").astype(np.float64)
 
@@ -24,6 +28,8 @@ def _pcm(decoder: Decoder, frames: list[bytes | None]) -> np.ndarray:
 def compare_pcm(a: np.ndarray, b: np.ndarray) -> dict:
     """How far apart two decodes are, on the shorter length: ``samples``, ``max_abs``, ``rms`` (of the difference)
     and ``snr_db`` (the two signals' mean power over the difference's power; ``None`` when they are identical)."""
+    import numpy as np
+
     n = min(len(a), len(b))
     diff = a[:n] - b[:n]
     noise = float(np.mean(diff * diff)) if n else 0.0
