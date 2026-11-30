@@ -186,3 +186,33 @@ def test_lstn_fallback_off_stays_listen_only(fake_reflector, tmp_path: Path) -> 
 def test_lstn_fallback_on_by_default_links_with_conn(fake_reflector, tmp_path: Path) -> None:
     status, conns = asyncio.run(_link_against(fake_reflector(accept_lstn=False), tmp_path))
     assert status["lstn_fallback"] is True and status["status"]["mode"] == "conn-fallback" and conns >= 1
+
+
+def test_start_send_counts_the_send_as_ours_from_acceptance(fake_reflector, tmp_path: Path) -> None:
+    """``Daemon.start_send`` calls ``Sender.remember`` with the clip's payloads before the send runs."""
+
+    async def body() -> None:
+        fake = fake_reflector()
+        host, port = await fake.start()
+        config_path = write_config(tmp_path / "config.json", tmp_path / "data", host, port, capture=False)
+        daemon = Daemon(load_config(config_path), config_path=config_path, decoders=[])
+        remembered: list[list[bytes]] = []
+        daemon.sender.remember = remembered.append  # type: ignore[method-assign]
+
+        async def not_run(*_args, **_kwargs) -> None:  # accepted, but nothing goes to the socket
+            return None
+
+        daemon._run_send = not_run  # type: ignore[method-assign]
+        await daemon.start()
+        try:
+            await wait_until(lambda: fake.clients)
+            await daemon.arm(5)
+            payloads = [bytes([n]) * 16 for n in range(3)]
+            info = await daemon.start_send(clip=payloads)
+            assert info["frames"] == 3
+            assert remembered == [payloads]
+        finally:
+            await daemon.stop()
+            await fake.stop()
+
+    asyncio.run(body())
