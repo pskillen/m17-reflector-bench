@@ -6,7 +6,8 @@ Fixtures later screens use:
 - ``bench``: the bench on ``http://127.0.0.1:<port>/`` (``base_url``, ``token``, ``fake``, ``pair_url``, ``api()``,
   ``play()``, ``recording_dir()``).
 - ``prefixed_bench``: the same, and the same app also served at ``https://m17.example.test:<port>/m17/`` through
-  ``PrefixShim`` (what the owner's nginx does); ``public_base`` and ``pair_url`` are that public URL.
+  ``PrefixShim`` (what the owner's nginx does); ``public_base`` and ``pair_url`` are that public URL. For one that may
+  arm and send from there, start ``Bench(tmp_path, prefixed=True, public_transmit=True)`` in the test.
 - ``page_at``: ``page_at("phone" | "desktop" | (w, h))`` opens a page in a fresh browser context; on a failure each
   page's screenshot and trace go to ``test-results/``.
 
@@ -79,9 +80,12 @@ class Bench:
     ``prefixed`` also on ``127.0.0.1:<port2>`` behind ``PrefixShim`` over HTTPS, the app's ``public_url`` being
     ``https://m17.example.test:<port2>/m17/``."""
 
-    def __init__(self, tmp_path: Path, *, prefixed: bool = False, tx_limits: TxLimits = FAST) -> None:
+    def __init__(
+        self, tmp_path: Path, *, prefixed: bool = False, tx_limits: TxLimits = FAST, public_transmit: bool = False
+    ) -> None:
         self.tmp_path = tmp_path
         self.prefixed = prefixed
+        self.public_transmit = public_transmit
         self.tx_limits = tx_limits
         self.data = tmp_path / "data"
         self.config = tmp_path / "config.json"
@@ -125,7 +129,14 @@ class Bench:
             daemon = Daemon(
                 load_config(self.config), config_path=self.config, data_dir=self.data, tx_limits=self.tx_limits
             )
-            app = create_app(daemon, bind="127.0.0.1", tokens=tokens, port=self.port, public_url=public_url)
+            app = create_app(
+                daemon,
+                bind="127.0.0.1",
+                tokens=tokens,
+                port=self.port,
+                public_url=public_url,
+                public_transmit=self.public_transmit,
+            )
             common = {
                 "access_log": False,
                 "log_level": "warning",
