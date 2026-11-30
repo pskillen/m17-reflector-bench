@@ -73,3 +73,8 @@ Details: [CLI](../../reference/cli.md).
   holds no codec code or tables.
 - **libcodec2** is LGPL. It is never bundled or required: the bench loads it with `ctypes` only if it is already
   installed.
+
+## Known gaps
+
+- Codec 2 is reached through c2fx's command-line tools or libcodec2. An in-process c2fx Python binding is wanted
+  ([issue 7](https://github.com/pskillen/m17-reflector-bench/issues/7)).
