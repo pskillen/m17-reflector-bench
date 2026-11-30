@@ -195,6 +195,20 @@ def test_meta_bytes_as_given(bench: Bench) -> None:
         bench.send(payloads(3), meta=meta, meta_text="X")
 
 
+def test_a_meta_list_moves_one_block_per_superframe_and_holds_the_last(bench: Bench) -> None:
+    blocks = [bytes([n]) * 14 for n in (1, 2, 3)]
+    bench.send(payloads(26), meta=blocks)
+    sent = bench.transport.packets()
+    assert len(sent) == 26
+    for p in sent:
+        assert p.lsd.meta == blocks[min(p.frame_number // 6, 2)]
+    changes = [p.frame_number for prev, p in itertools.pairwise(sent) if p.lsd.meta != prev.lsd.meta]
+    assert changes == [6, 12] and all(fn % 6 == 0 for fn in changes)
+    for bad in ([], [bytes(13)], [bytes(14), "x"]):
+        with pytest.raises(ValueError):
+            bench.send(payloads(3), meta=bad)
+
+
 def test_what_was_sent_is_recorded(bench: Bench) -> None:
     result = bench.send(payloads(12), send_id="send-a")
     rec = bench.store.get(result["recording"])
@@ -226,3 +240,12 @@ def test_is_ours_by_sid_and_by_payload_hash(bench: Bench) -> None:
     assert not bench.sender.is_ours(_stream(other_sid, payloads(12, seed=99)))
     bench.clock.now += 601
     assert not bench.sender.is_ours(_stream(sid, sent))
+
+
+def test_a_send_remembered_at_accept_is_ours_before_its_permit(bench: Bench) -> None:
+    accepted = payloads(12, seed=5)
+    bench.sender.remember(accepted)
+    assert bench.sender.is_ours(_stream(0x1234, accepted))
+    assert not bench.sender.is_ours(_stream(0x1234, payloads(12, seed=6)))
+    bench.clock.now += 601
+    assert not bench.sender.is_ours(_stream(0x1234, accepted))

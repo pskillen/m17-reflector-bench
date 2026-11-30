@@ -15,7 +15,7 @@ from m17bench.protocol.lsd import VOICE_3200, Lsd, encode_meta_text
 from m17bench.protocol.packets import StreamPacket
 from m17bench.store.clips import payloads_from_stream
 from m17bench.tx import Refusal
-from m17bench.tx.echo import Echo
+from m17bench.tx.echo import Echo, superframe_metas
 
 META = bytes(range(1, 15))
 
@@ -77,11 +77,24 @@ class Rig:
         return [(e["phase"], e.get("reason")) for e in self.events]
 
 
-def stream(src: str = "N0CALL", *, sid: int = 0xAC2B, frames: int = 30, meta: bytes = bytes(14), bad: bool = False):
-    lsd = Lsd(dst=0xFFFFFFFFFFFF, src=encode_callsign(src), type=VOICE_3200, meta=meta)
+def stream(
+    src: str = "N0CALL",
+    *,
+    sid: int = 0xAC2B,
+    frames: int = 30,
+    meta: bytes = bytes(14),
+    metas: list[bytes] | None = None,
+    payloads: list[bytes] | None = None,
+    bad: bool = False,
+):
+    """A received stream; ``metas`` gives one META block per superframe (the last repeating), ``payloads`` the voice."""
+    blocks = metas or [meta]
     items = []
-    for p, t in clean(frames):
-        built = StreamPacket.build(sid, lsd, p.fn, p.payload)
+    for i, (p, t) in enumerate(clean(len(payloads) if payloads else frames)):
+        slot = min(i, (len(payloads) if payloads else frames) - 1)
+        block = blocks[min(slot // 6, len(blocks) - 1)]
+        lsd = Lsd(dst=0xFFFFFFFFFFFF, src=encode_callsign(src), type=VOICE_3200, meta=block)
+        built = StreamPacket.build(sid, lsd, p.fn, payloads[slot] if payloads else p.payload)
         items.append((corrupt(built) if bad else built, t))
     return make_stream(items)
 
@@ -191,7 +204,89 @@ def test_keep_passes_the_original_meta_and_target_overrides_the_link() -> None:
         rig.echo.on_stream_close("m17-tst", stream(meta=META))
         await rig.time.advance(2)
         [sent] = rig.sends
-        assert sent["meta"] == META and "meta_text" not in sent and sent["link"] == "other"
+        assert sent["meta"] == [META] * 5 and "meta_text" not in sent and sent["link"] == "other"
+
+    run(body())
+
+
+def test_keep_passes_every_superframes_meta() -> None:
+    blocks = [bytes([n]) * 14 for n in (1, 2, 3)]
+
+    async def body() -> None:
+        rig = Rig(meta="keep")
+        rig.echo.update({"enabled": True})
+        rig.echo.on_stream_close("m17-tst", stream(frames=16, metas=blocks))
+        await rig.time.advance(2)
+        [sent] = rig.sends
+        assert sent["meta"] == blocks and len(sent["clip"]) == 16
+
+    run(body())
+
+
+def test_keep_carries_the_last_meta_over_a_missing_boundary() -> None:
+    blocks = [bytes([n]) * 14 for n in (1, 2, 3)]
+    heard = stream(frames=18, metas=blocks)
+    heard.packets[:] = [r for r in heard.packets if r.packet.frame_number != 6]  # superframe 1's boundary is lost
+    assert superframe_metas(heard) == [blocks[0], blocks[0], blocks[2]]
+
+
+@pytest.mark.parametrize(
+    ("sources", "src", "allowed"),
+    [
+        ([], "N0CALL H", True),  # the operator default is a base call
+        ([], "N0CALL/P", True),
+        ([], "AB1CD", False),
+        (["N0CALL"], "N0CALL", True),
+        (["N0CALL"], "N0CALL-7", True),
+        (["AB1CD P"], "AB1CD P", True),  # a suffixed entry matches exactly
+        (["AB1CD P"], "AB1CD", False),
+        (["AB1CD P"], "AB1CD H", False),
+        (["AB1CD"], "AB1CDE", False),
+    ],
+)
+def test_a_base_entry_allows_its_suffixed_forms(sources: list[str], src: str, allowed: bool) -> None:
+    async def body() -> None:
+        rig = Rig()
+        rig.echo.update({"enabled": True, "sources": sources})
+        rig.echo.on_stream_close("m17-tst", stream(src))
+        assert rig.phases() == [("waiting", None) if allowed else ("skipped", "not_allowed")]
+        rig.echo.close()
+
+    run(body())
+
+
+def test_two_benches_sharing_an_operator_in_keep_do_not_echo_each_other() -> None:
+    """Each bench counts what it accepts to send as its own (by payload), so a copy of its echo sent back by the
+    other bench, with the same META and under the same operator call, is skipped as ``ours``."""
+
+    class Bench:
+        def __init__(self) -> None:
+            self.rig = Rig(meta="keep", delay_s=1.0)
+            self.mine: list[list[bytes]] = []
+            self.rig.echo._is_ours = lambda heard: payloads_from_stream(heard) in self.mine
+            self.rig.echo._start_send = self.start_send
+
+        async def start_send(self, **kwargs) -> dict:
+            self.mine.append(list(kwargs["clip"]))  # remembered when the send is accepted
+            return await self.rig.start_send(**kwargs)
+
+    async def body() -> None:
+        a, b = Bench(), Bench()
+        for bench in (a, b):
+            bench.rig.echo.update({"enabled": True})
+        # Both benches hear the same over from N0CALL H, and both echo it as N0CALL (the operator), META kept.
+        original = stream("N0CALL H", sid=0x1111, metas=[META])
+        for bench in (a, b):
+            bench.rig.echo.on_stream_close("m17-tst", original)
+            await bench.rig.time.advance(1.1)
+        [from_a], [from_b] = a.rig.sends, b.rig.sends
+        assert from_a["meta"] == from_b["meta"] == [META] * 5
+        # Each hears the other's echo: same source, same META, a new stream id. Neither answers it.
+        a.rig.echo.on_stream_close("m17-tst", stream("N0CALL", sid=0x2222, payloads=from_b["clip"], metas=[META]))
+        b.rig.echo.on_stream_close("m17-tst", stream("N0CALL", sid=0x3333, payloads=from_a["clip"], metas=[META]))
+        for bench in (a, b):
+            await bench.rig.time.advance(1.1)
+            assert len(bench.rig.sends) == 1 and bench.rig.phases()[-1] == ("skipped", "ours")
 
     run(body())
 

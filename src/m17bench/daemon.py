@@ -593,12 +593,13 @@ class Daemon:
         repeat: int = 1,
         gap_s: float | None = None,
         meta_text: str | None = None,
-        meta: bytes | None = None,
+        meta: bytes | list[bytes] | None = None,
         callsign: str | None = None,
         origin: str = "api",
     ) -> dict:
         """Start sending ``clip`` (a clip spec for ``ClipStore.resolve``, or the payloads themselves) ``repeat``
         times, ``gap_s`` apart (default and minimum: the guard's spacing), on ``link`` (default: the only link).
+        ``meta`` is one META block or a list, one per superframe (the last repeating).
 
         Every interlock but the busy module and the link is checked now: a ``Refusal`` here sends nothing. The send
         then runs in the background; ``send_started`` is published now and ``send_finished`` when it ends. Returns
@@ -646,6 +647,7 @@ class Daemon:
             "passes": repeat,
             "clip": clip_id,
         }
+        self.sender.remember(payloads)  # ours from acceptance: an echo must not answer it before the permit
         self._send_stop = asyncio.Event()
         self.events.publish({"type": "send_started", **info})
         self._send_task = asyncio.get_running_loop().create_task(
@@ -664,7 +666,7 @@ class Daemon:
         *,
         dst: str | None,
         meta_text: str | None,
-        meta: bytes | None,
+        meta: bytes | list[bytes] | None,
         callsign: str | None,
         stop: asyncio.Event,
     ) -> None:

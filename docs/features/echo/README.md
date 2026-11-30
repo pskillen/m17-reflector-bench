@@ -22,11 +22,24 @@ When a received stream closes on a link (recorded or not), echo takes the first 
 | Rule | Outcome |
 | ---- | ------- |
 | Echo is off | Nothing, no event |
-| The source is not in `sources` (empty: the operator callsign only) | `skipped`, reason `not_allowed` |
-| We sent the stream (its stream id, or its first six payloads, match a send in the last 10 minutes), or its META text starts `ECHO ` (an echo made by this or another bench) | `skipped`, reason `ours` |
+| The source is not in `sources` (empty: the operator callsign only; see [matching sources](#matching-sources)) | `skipped`, reason `not_allowed` |
+| We sent the stream (its stream id, or its first six payloads, match a send accepted in the last 10 minutes), or its META text starts `ECHO ` (an echo made by this or another bench) | `skipped`, reason `ours` |
 | It has no voice payloads | `skipped`, reason `empty` |
 | Its payloads last longer than `max_s` | `skipped`, reason `too_long` |
 | Otherwise | It becomes the one pending echo: `waiting` |
+
+### Matching sources
+
+An entry without a suffix is a base call and answers every form of it: `N0CALL` echoes `N0CALL`, `N0CALL H`,
+`N0CALL/P` and `N0CALL-7`. An entry with a suffix (after a space, `.`, `/` or `-`) answers only itself: `AB1CD P`
+echoes `AB1CD P` but not `AB1CD` or `AB1CD H`. The operator callsign, used when `sources` is empty, follows the same
+rule, so a bare operator call answers its own handhelds and hotspots whatever suffix they carry.
+
+### Remembering our own sends
+
+A send counts as ours from the moment the daemon accepts it (by its first six payloads), not only once the guard lets
+it start; its stream id joins when it does. So a copy of an echo that closes while our own replay is still waiting
+for the module is already recognised.
 
 There is only one pending echo. A newer stream that passes the rules replaces it (`replaced` for the old one), and
 the pending echo's source keying up again drops it (`dropped`, reason `new_stream`), so a long over is echoed once,
@@ -37,9 +50,12 @@ guard's code, such as `disarmed`, `module_busy` or `too_soon`), `stopped` or `fa
 guard refuses at once is `refused` straight away.
 
 The replay's SRC is the operator callsign and its DST the link's reflector module, as for any send. With `meta`
-`text` it carries the META text `ECHO <original source>`; with `keep` it carries the original stream's first META
-field unchanged, for byte-exact LSD checks. Because `keep` copies the original META, a `keep` echo carries no
-`ECHO ` marker: two benches echoing the same module in `keep` mode can still echo each other once more.
+`text` it carries the META text `ECHO <original source>`; with `keep` it carries the original stream's META
+unchanged, superframe by superframe, for byte-exact LSD checks: the block each superframe began with (where frame
+number `% 6 == 0`), the previous block carried over a missing boundary, and the last block repeating to the end. META
+still changes only on those boundaries. Because `keep` copies the original META, a `keep` echo carries no `ECHO `
+marker; what stops two benches that heard the same over from echoing each other's replay is that each remembers the
+payloads it accepted to send, and a replay of the same payloads is `ours`.
 
 ## Settings
 
@@ -48,10 +64,10 @@ The config's `echo` block, changed with `m17bench echo set` or `PUT /api/echo` a
 | Key | Default | Meaning |
 | --- | ------- | ------- |
 | `delay_s` | 2.0 | Seconds from the stream's close to the replay, 0.5 to 60 |
-| `sources` | `[]` | Callsigns to echo; empty means the operator callsign only. `*` is refused: it is kept for the reflector listener, not built yet |
+| `sources` | `[]` | Callsigns to echo; a base call also answers its suffixed forms; empty means the operator callsign only. `*` is refused: it is kept for the reflector listener, not built yet |
 | `max_s` | 20 | The longest stream to echo, in seconds; at most `tx.max_stream_s` |
 | `target` | `null` | The link to replay on; `null` is the link the stream came from |
-| `meta` | `text` | `text` (META text `ECHO <src>`) or `keep` (the original META field) |
+| `meta` | `text` | `text` (META text `ECHO <src>`) or `keep` (the original META, every superframe) |
 
 ## State and events
 
