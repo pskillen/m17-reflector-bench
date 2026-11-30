@@ -15,9 +15,16 @@ from cryptography import x509
 
 from m17bench import tls as bench_tls
 from m17bench.cli._common import EXIT_OK, CliError, add_data_arg, config_of, data_dir_of, emit_json, error
-from m17bench.config import DEFAULT_HTTP_PORT, Config, resolve_tls
+from m17bench.config import DEFAULT_HTTP_PORT, Config, ConfigError, normalise_public_url, resolve_tls
 from m17bench.secret import SecretError, TokenSource, rotate_token
-from m17bench.server.runtime import PLAIN_HTTP_LAN, BindError, bind_address, live_daemon, pairing_url
+from m17bench.server.runtime import (
+    PLAIN_HTTP_LAN,
+    BindError,
+    bind_address,
+    live_daemon,
+    pairing_url,
+    public_pairing_url,
+)
 
 
 def register(subparsers: argparse._SubParsersAction) -> None:
@@ -32,6 +39,7 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     out = p.add_mutually_exclusive_group()
     out.add_argument("--json", action="store_true", help="print url, host, port, tls and token as JSON")
     out.add_argument("--no-qr", action="store_true", help="print the link without a QR code")
+    p.add_argument("--local", action="store_true", help="the listen address's link, even with http.public_url set")
     p.set_defaults(func=_guarded(cmd_pair))
 
     p = subparsers.add_parser("tls", help="the bench's own CA for HTTPS on the LAN")
@@ -53,7 +61,7 @@ def _guarded(handler):
     def run(args: argparse.Namespace) -> int:
         try:
             return handler(args)
-        except (CliError, SecretError, BindError, bench_tls.TlsError, OSError) as exc:
+        except (CliError, ConfigError, SecretError, BindError, bench_tls.TlsError, OSError) as exc:
             return error(str(exc))
 
     return run
@@ -67,6 +75,12 @@ def _address(args: argparse.Namespace, cfg: Config) -> tuple[str, int, bool, boo
     host = str(bind_address(str(cfg.http.get("bind", "127.0.0.1"))))
     port = int(cfg.http.get("port", DEFAULT_HTTP_PORT))
     return host, port, resolve_tls(str(cfg.http.get("tls", "auto")), host), False
+
+
+def _public_url(args: argparse.Namespace, cfg: Config) -> str | None:
+    """The running daemon's public URL, else the one the config would give."""
+    live = live_daemon(data_dir_of(args, cfg))
+    return normalise_public_url(live.get("public_url") if live is not None else cfg.http.get("public_url"))
 
 
 def cmd_token(args: argparse.Namespace) -> int:
@@ -88,7 +102,8 @@ def cmd_pair(args: argparse.Namespace) -> int:
     cfg = config_of(args)
     host, port, secure, live = _address(args, cfg)
     token = TokenSource(data_dir_of(args, cfg)).current()
-    url = pairing_url(host, port, token, tls=secure)
+    public_url = None if args.local else _public_url(args, cfg)
+    url = public_pairing_url(public_url, token) if public_url else pairing_url(host, port, token, tls=secure)
     if not live:
         print("the daemon is not running: this is the link it will use", file=sys.stderr)
     if args.json:
@@ -97,6 +112,9 @@ def cmd_pair(args: argparse.Namespace) -> int:
         print(url)
         if not args.no_qr:
             segno.make_qr(url).terminal(compact=True)
+    if public_url:
+        print("this is the public URL's link; `m17bench pair --local` gives the listen address's", file=sys.stderr)
+        return EXIT_OK
     if not secure and not ipaddress.ip_address(host).is_loopback:
         print(f"m17bench: warning: {PLAIN_HTTP_LAN}", file=sys.stderr)
     if ipaddress.ip_address(host).is_loopback:

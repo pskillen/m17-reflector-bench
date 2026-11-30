@@ -21,8 +21,8 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from m17bench import tls as bench_tls
 from m17bench.daemon import EVENT_TYPES, Daemon, DaemonError, Subscription
 from m17bench.secret import SecretError, TokenSource, rotate_token
-from m17bench.server.auth import AuthMiddleware
-from m17bench.server.runtime import pairing_url
+from m17bench.server.auth import AuthMiddleware, public_refusal
+from m17bench.server.runtime import pairing_url, public_pairing_url
 from m17bench.store.paths import PathError, inside
 from m17bench.tx.guard import Refusal
 from m17bench.version import __version__
@@ -355,9 +355,12 @@ def create_app(
     manage: bool = True,
     tls: bool = False,
     port: int | None = None,
+    public_url: str | None = None,
+    public_transmit: bool = False,
 ) -> FastAPI:
     """The API for ``daemon``. With ``manage`` the app's lifespan starts and stops the daemon. ``bind``, ``port`` and
-    ``tls`` describe the listener, for the Host check and the pairing link."""
+    ``tls`` describe the listener, for the Host check and the pairing link. ``public_url`` (normalised) is the URL a
+    reverse proxy publishes it under; ``public_transmit`` lets requests from there arm and send (``server.auth``)."""
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -380,7 +383,14 @@ def create_app(
     )
     app.state.daemon = daemon
     app.state.bind, app.state.port, app.state.tls = bind, port, tls
-    app.add_middleware(AuthMiddleware, bind=bind, tokens=tokens or TokenSource(daemon.data_dir), port=port)
+    app.add_middleware(
+        AuthMiddleware,
+        bind=bind,
+        tokens=tokens or TokenSource(daemon.data_dir),
+        port=port,
+        public_url=public_url,
+        public_transmit=public_transmit,
+    )
 
     @app.exception_handler(DaemonError)
     async def daemon_error(request: Request, exc: DaemonError) -> JSONResponse:
@@ -408,6 +418,13 @@ def create_app(
         log.exception("unhandled error on %s %s", request.method, request.url.path)
         return _error("internal error; see the daemon's log", 500)
 
+    def _links_locked(request: Request) -> bool:
+        """A restricted request at a time when a change to the links could put something on air."""
+        return request.state.m17bench_restricted and (daemon.tx_state()["armed"] or daemon.sending())
+
+    def _locked() -> JSONResponse:
+        return public_refusal("sending is armed, and the public URL cannot add, change or start links then")
+
     # -- status and links -----------------------------------------------------------------------------------------
 
     @app.get("/api/status", response_model=StatusOut, responses=ERRORS)
@@ -419,13 +436,17 @@ def create_app(
         return daemon.links()
 
     @app.post("/api/links", response_model=LinkOut, status_code=201, responses=ERRORS)
-    async def add_link(body: LinkIn) -> dict:
+    async def add_link(body: LinkIn, request: Request) -> Any:
+        if _links_locked(request):
+            return _locked()
         link = body.model_dump()
         link["id"] = link["id"] or _default_link_id(body.host, body.module)
         return await daemon.add_link(link)
 
     @app.put("/api/links/{link_id}", response_model=LinkOut, responses=ERRORS)
-    async def change_link(link_id: str, body: LinkChange) -> dict:
+    async def change_link(link_id: str, body: LinkChange, request: Request) -> Any:
+        if _links_locked(request):
+            return _locked()
         return await daemon.update_link(link_id, body.model_dump(exclude_none=True))
 
     @app.delete("/api/links/{link_id}", status_code=204, responses=ERRORS)
@@ -434,7 +455,9 @@ def create_app(
         return Response(status_code=204)
 
     @app.post("/api/links/{link_id}/up", response_model=LinkOut, responses=ERRORS)
-    async def link_up(link_id: str) -> dict:
+    async def link_up(link_id: str, request: Request) -> Any:
+        if _links_locked(request):
+            return _locked()
         return await daemon.link_up(link_id)
 
     @app.post("/api/links/{link_id}/down", response_model=LinkOut, responses=ERRORS)
@@ -442,7 +465,12 @@ def create_app(
         return await daemon.link_down(link_id)
 
     @app.put("/api/links/{link_id}/capture", response_model=LinkOut, responses=ERRORS)
-    async def link_capture(link_id: str, body: CaptureIn) -> dict:
+    async def link_capture(link_id: str, body: CaptureIn, request: Request) -> Any:
+        if _links_locked(request):
+            # Saving capture also starts an enabled link that is down.
+            runtime = daemon.get(link_id)
+            if runtime.cfg_entry["enabled"] and not runtime.running:
+                return _locked()
         return await daemon.set_capture(link_id, body.on)
 
     # -- sending --------------------------------------------------------------------------------------------------
@@ -473,8 +501,12 @@ def create_app(
         )
 
     @app.put("/api/echo", response_model=EchoOut, responses=ERRORS)
-    async def change_echo(body: EchoIn) -> dict:
-        return await daemon.update_echo(body.model_dump(exclude_unset=True))
+    async def change_echo(body: EchoIn, request: Request) -> Any:
+        changes = body.model_dump(exclude_unset=True)
+        # Turning echo off is the one change that cannot lead to a send.
+        if request.state.m17bench_restricted and not (set(changes) == {"enabled"} and changes["enabled"] is False):
+            return public_refusal()
+        return await daemon.update_echo(changes)
 
     # -- recordings -----------------------------------------------------------------------------------------------
 
@@ -534,6 +566,8 @@ def create_app(
     # The workbench's routes_system.py (commit b0ceac0) in the bench's words: the CA certificate, never a key.
 
     def _pairing_url(request: Request) -> str:
+        if public_url is not None:
+            return public_pairing_url(public_url, request.state.m17bench_token)
         port = app.state.port if app.state.port is not None else request.url.port
         return pairing_url(app.state.bind, port, request.state.m17bench_token, tls=app.state.tls)
 
