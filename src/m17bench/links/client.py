@@ -9,14 +9,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import re
 import socket
 import time
 from collections.abc import Callable
 from typing import Any
 
 from m17bench.links.base import LinkState, LinkStatus, LinkTimers
-from m17bench.protocol.address import ALPHABET
+from m17bench.protocol.address import ALPHABET, CLIENT_CALLSIGN_RE
 from m17bench.protocol.packets import Control, build_conn, build_disc, build_lstn, build_pong, classify
 
 DatagramHandler = Callable[[bytes, tuple[str, int], int, int], None]  # data, peer, t_mono_ns, t_utc_ns
@@ -24,8 +23,6 @@ DatagramHandler = Callable[[bytes, tuple[str, int], int, int], None]  # data, pe
 # The only datagrams a client link may send, with their lengths.
 _CONTROL_SENDS = {b"LSTN": 11, b"CONN": 11, b"PONG": 10, b"DISC": 10}
 
-# mrefd README: optional digit, 1-2 letters, 1-2 digits, 1-4 letters, then an optional suffix after " ", ".", "/", "-".
-_CALLSIGN_RE = re.compile(r"[0-9]?[A-Z]{1,2}[0-9]{1,2}[A-Z]{1,4}(?:[ ./-].*)?")
 _LINK_CALL_BASE = 8
 _DEFAULT_TIMERS = LinkTimers()  # frozen, so one shared default is safe
 
@@ -41,7 +38,7 @@ class ControlSendRefused(RuntimeError):
 def link_callsign(operator: str, suffix: str = "B") -> str:
     """The link's callsign: ``operator`` padded to eight characters, then ``suffix`` (``"N0CALL"`` -> ``"N0CALL  B"``)."""
     call = operator.strip().upper()
-    if not _CALLSIGN_RE.fullmatch(call):
+    if not CLIENT_CALLSIGN_RE.fullmatch(call):
         raise CallsignError(f"{operator!r} is not a callsign a reflector accepts")
     if len(call) > _LINK_CALL_BASE:
         raise CallsignError(f"{operator!r} is longer than {_LINK_CALL_BASE} characters, leaving no room for a suffix")
@@ -49,7 +46,7 @@ def link_callsign(operator: str, suffix: str = "B") -> str:
     if len(tail) != 1 or tail == " " or tail not in ALPHABET:
         raise CallsignError(f"the link suffix is one M17 character, got {suffix!r}")
     result = call.ljust(_LINK_CALL_BASE) + tail
-    if not _CALLSIGN_RE.fullmatch(result):
+    if not CLIENT_CALLSIGN_RE.fullmatch(result):
         raise CallsignError(f"{result!r} is not a callsign a reflector accepts")
     return result
 

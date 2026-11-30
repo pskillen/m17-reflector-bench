@@ -6,15 +6,28 @@ stored on the wire as six bytes, big-endian.
 
 from __future__ import annotations
 
+import re
+
 ALPHABET = " ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-/."
 MAX_CHARS = 9
 BROADCAST = 0xFFFFFFFFFFFF
 RESERVED_START = 40**MAX_CHARS  # 0xEE6B28000000; values from here to BROADCAST - 1 are reserved
 _INDEX = {char: i for i, char in enumerate(ALPHABET)}
 
+# A callsign a reflector accepts from a client (mrefd README): optional digit, 1-2 letters, 1-2 digits, 1-4 letters,
+# then an optional suffix after " ", ".", "/" or "-".
+CLIENT_CALLSIGN_RE = re.compile(r"[0-9]?[A-Z]{1,2}[0-9]{1,2}[A-Z]{1,4}(?:[ ./-].*)?")
+_SUFFIX_START = re.compile(r"[ ./-]")
+
 
 class AddressError(ValueError):
     """A callsign that cannot be encoded."""
+
+
+def base_callsign(call: str) -> str:
+    """``call`` upper-cased, up to its first space, ``.``, ``/`` or ``-``: ``"n0call/p"`` -> ``"N0CALL"``."""
+    text = call.strip().upper()
+    return _SUFFIX_START.split(text, maxsplit=1)[0]
 
 
 def encode_callsign(text: str) -> int:
