@@ -1,0 +1,61 @@
+name: Release
+
+# A bare SemVer tag (0.1.0, 0.1.0-rc.1) builds, checks and publishes a GitHub release with the wheel and sdist.
+# Run by hand (workflow_dispatch) it is a dry run: build and check only. No package index upload.
+
+on:
+  push:
+    tags:
+      - "[0-9]+.[0-9]+.[0-9]+"
+      - "[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0  # no floating major tag upstream
+      - run: uv sync --extra dev --python 3.14
+      - name: Build the wheel and sdist
+        run: uv build
+      - name: Check the wheel
+        run: .venv/bin/python scripts/check_wheel.py dist/*.whl
+      - name: Install the wheel outside the checkout
+        run: |
+          wheel="$(realpath dist/*.whl)"
+          cd "$RUNNER_TEMP"
+          uv venv --python 3.14 smoke
+          VIRTUAL_ENV="$RUNNER_TEMP/smoke" uv pip install "$wheel"
+          smoke/bin/m17bench --version
+      - name: The tag must be the package version
+        if: github.ref_type == 'tag'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          echo "$TAG" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$' || { echo "not a bare SemVer tag: $TAG"; exit 1; }
+          version="$(.venv/bin/python -c 'from m17bench import __version__; print(__version__)')"
+          [ "$TAG" = "$version" ] || { echo "tag $TAG is not __version__ $version"; exit 1; }
+      - name: Release notes from CHANGELOG.md
+        if: github.ref_type == 'tag'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          awk -v want="## $TAG" '
+            $0 == want { found = 1; next }
+            found && /^## / { exit }
+            found { print }
+          ' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md" || { echo "CHANGELOG.md has no section ## $TAG"; exit 1; }
+      - name: Publish the GitHub release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          flags=""
+          case "$TAG" in *-rc.*) flags="--prerelease" ;; esac
+          gh release create "$TAG" dist/* --verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" $flags
