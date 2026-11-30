@@ -35,8 +35,8 @@ flowchart LR
 - **`tx/guard.py`** is the one transmit path. It holds the interlocks: a valid callsign, sending armed, a public
   reflector acknowledged, the module not busy, a length limit, spacing between streams, a duty limit, one sender at
   a time, and a link that is up. A request that fails gets a refusal code (`no_callsign`, `bad_callsign`, `disarmed`,
-  `public_unacknowledged`, `module_busy`, `too_long`, `too_soon`, `duty_limit`, `busy_sending`, `link_not_ready`). Arming is never
-  saved: every start is disarmed.
+  `public_unacknowledged`, `module_busy`, `too_long`, `too_soon`, `duty_limit`, `busy_sending`, `link_not_ready`), and a packet that doesn't fit its permit is refused as `bad_packet`. Arming is never saved: every
+  start is disarmed.
 - **`tx/sender.py`** paces a clip's voice payloads at one packet per 40 ms and hands each to the guard; what it sent
   is stored as a recording of its own. **`tx/echo.py`** decides which heard streams to repeat and, after the delay,
   asks for an ordinary send, so echo meets every interlock too. Neither touches a socket.
