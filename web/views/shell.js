@@ -11,6 +11,7 @@ import { Library } from "./library.js";
 import { Live } from "./live.js";
 import { Recording } from "./recording.js";
 import { Send } from "./send.js";
+import { Settings } from "./settings.js";
 
 const html = htm.bind(h);
 
@@ -21,6 +22,7 @@ export const SCREENS = [
   { id: "library", label: "Library", view: Library },
   { id: "send", label: "Send", view: Send },
   { id: "echo", label: "Echo", view: Echo },
+  { id: "settings", label: "Settings", view: Settings },
   { id: "recording", label: "Recording", view: Recording, hidden: true, parent: "library" },
 ];
 

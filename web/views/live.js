@@ -51,6 +51,7 @@ function LinkCard({ link, now }) {
     </header>
     <div class="facts">
       <span class="mono">${link.host}:${link.port} ${link.module}</span>
+      ${st.callsign && html`<span class="mono keep-spaces" data-test="link-callsign">${st.callsign}</span>`}
       ${st.designation && html`<span>${st.designation}</span>`}
       ${st.mode && html`<span class="chip">${st.mode}</span>`}
       <span>heard ${age(last === undefined ? null : now - last)}</span>
