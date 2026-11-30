@@ -13,6 +13,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from m17bench.store.paths import default_data_dir
 
@@ -36,6 +37,36 @@ def _default_codec() -> dict:
 
 def _default_http() -> dict:
     return {"bind": "127.0.0.1", "port": DEFAULT_HTTP_PORT, "tls": "auto"}
+
+
+_PUBLIC_HOST_RE = re.compile(r"(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]")
+_PUBLIC_SEGMENT_RE = re.compile(r"[A-Za-z0-9_~-][A-Za-z0-9._~-]*")
+
+
+def normalise_public_url(value: Any) -> str | None:
+    """``http.public_url`` as ``https://host[:port]/base/`` (host in lower case, port 443 dropped, one trailing slash),
+    or ``None`` when unset. Raises ``ConfigError``. Only ``https`` and a DNS name with a dot are accepted: an address
+    or ``localhost`` would make a local request look public, or the other way about."""
+    if value is None:
+        return None
+    wrong = ConfigError(
+        "http.public_url must be an https URL with a host name and an optional path, like https://host.example/m17/"
+    )
+    if not isinstance(value, str) or not value.isascii() or any(ch <= " " or ch in "?#@\\%" for ch in value):
+        raise wrong
+    try:
+        parts = urlsplit(value)
+        port = parts.port
+    except ValueError:
+        raise wrong from None
+    host = parts.hostname or ""
+    if parts.scheme != "https" or not _PUBLIC_HOST_RE.fullmatch(host) or host.endswith(".localhost") or port == 0:
+        raise wrong
+    segments = parts.path.removeprefix("/").removesuffix("/")
+    if segments and not all(_PUBLIC_SEGMENT_RE.fullmatch(s) for s in segments.split("/")):
+        raise wrong
+    authority = host if port in (None, 443) else f"{host}:{port}"
+    return f"https://{authority}/" + (f"{segments}/" if segments else "")
 
 
 def default_tx() -> dict:
@@ -220,6 +251,12 @@ def load_config(path: Path) -> Config:
             raise ConfigError(f"{path}: http.tls must be auto, on or off")
         if not isinstance(config.http.get("allow_plain_http", False), bool):
             raise ConfigError(f"{path}: http.allow_plain_http must be true or false")
+        if not isinstance(config.http.get("public_allow_transmit", False), bool):
+            raise ConfigError(f"{path}: http.public_allow_transmit must be true or false")
+        try:
+            normalise_public_url(config.http.get("public_url"))
+        except ConfigError as exc:
+            raise ConfigError(f"{path}: {exc}") from None
     if "tx" in raw:
         config.tx = {**default_tx(), **_expect(raw, "tx", (dict,), path)}
         for key, low, high in (("arm_minutes", 1, 240), ("max_stream_s", 1, 120)):
