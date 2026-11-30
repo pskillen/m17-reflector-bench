@@ -58,6 +58,10 @@ still changes only on those boundaries. Because `keep` copies the original META,
 marker; what stops two benches that heard the same over from echoing each other's replay is that each remembers the
 payloads it accepted to send, and a replay of the same payloads is `ours`.
 
+Limit of `keep`: the "ours" digest is the only guard against re-echoing in this mode, so it protects only one bench
+from its own replays. A different echo bench that hears the replay cannot tell it from a real stream and, when its `sources` include the
+replay's SRC, would echo it again. Echo is off by default; leave it off, or use `text`, wherever two echoing benches can hear each other.
+
 ## Settings
 
 The config's `echo` block, changed with `m17bench echo set` or `PUT /api/echo` and saved:

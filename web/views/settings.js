@@ -6,7 +6,7 @@ import htm from "htm";
 import { h } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { api } from "../api.js";
-import { applyStatus, links, notice, paired, status } from "../state.js";
+import { access, applyStatus, links, notice, paired, status } from "../state.js";
 
 const html = htm.bind(h);
 
@@ -387,6 +387,10 @@ function Access({ settings }) {
     <div class="danger">
       ${confirming
         ? html`<p>Every paired browser and script must pair again, this one too.</p>
+            ${access.value.public &&
+            html`<p class="small" data-test="rotate-public-note">
+              You are on the public URL: to pair again, run <code>m17bench pair</code> on the bench machine.
+            </p>`}
             <div class="row">
               <button class="delete" onClick=${rotate} disabled=${busy} data-test="token-rotate-confirm">Rotate the token</button>
               <button onClick=${() => setConfirming(false)} disabled=${busy}>Keep it</button>

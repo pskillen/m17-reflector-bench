@@ -86,6 +86,13 @@ from a recording and the preview: none of them sends), pairing, the CA download,
 `GET /api/status` answers `"access": {"public": bool, "transmit": bool}` for the asking request; `transmit` is false
 only for a public request without `public_allow_transmit`. The web view greys out Arm and Send from it.
 
+**Settings are not limited to loopback.** The web view on the public URL can change the operator callsign, the link
+suffix, the capture settings and the transmit limits (`tx.arm_minutes`, `tx.max_stream_s`) even when sending from it is
+off; that is deliberate, so the owner has few remote limits. `PUT /api/settings` is refused (409) while sending is armed
+or a stream is going out, wherever it comes from. The listener, the public URL and the other `http` keys cannot be
+changed over HTTP. After `POST /api/token/rotate` from the public URL, this browser must pair again, which needs
+`m17bench pair` on the bench machine (the web view says so in the confirm text).
+
 Arming on the computer itself works as before, and a send or echo started there is not affected by public requests,
 except that they can stop it.
 
