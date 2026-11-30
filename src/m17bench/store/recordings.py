@@ -326,6 +326,14 @@ class RecordingStore:
         cards.sort(key=lambda c: (c.get("started_utc") or "", c["id"]), reverse=True)
         return cards
 
+    def with_counts(self, card: dict) -> dict:
+        """A listed card with ``counts`` (``issue_counts`` of its report) added, as ``GET /api/recordings`` lists it;
+        the card alone when its report cannot be read."""
+        try:
+            return {**card, "counts": issue_counts(_read_json(self.path_of(card["id"]) / REPORT))}
+        except (KeyError, OSError, ValueError):
+            return card
+
     def path_of(self, id: str) -> Path:
         """The folder of recording ``id``. ``KeyError`` when unknown."""
         match = _ID_RE.fullmatch(id or "")

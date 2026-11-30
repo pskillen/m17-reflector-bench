@@ -231,7 +231,8 @@ def cmd_ls(args: argparse.Namespace) -> int:
     if api is not None:
         cards = _api_list(api, since=args.since, src=args.src, issues=issues)
     else:
-        cards = _store(args).list(since=args.since, src=args.src, issues=issues)
+        store = _store(args)
+        cards = [store.with_counts(c) for c in store.list(since=args.since, src=args.src, issues=issues)]
     for card in cards:
         if args.json:
             emit_json(card)

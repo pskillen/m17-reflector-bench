@@ -26,7 +26,7 @@ from m17bench.server.auth import AuthMiddleware, public_refusal
 from m17bench.server.runtime import pairing_url, public_pairing_url
 from m17bench.server.static import create_router, import_map_hash, web_dir
 from m17bench.store.paths import PathError, inside
-from m17bench.store.recordings import frame_detail, issue_counts
+from m17bench.store.recordings import frame_detail
 from m17bench.tx.guard import Refusal
 from m17bench.version import __version__
 
@@ -364,15 +364,6 @@ def _folder(daemon: Daemon, rec_id: str) -> Path:
         raise DaemonError("no such recording", 404) from None
 
 
-def _with_counts(daemon: Daemon, card: dict) -> dict:
-    """A listed card with ``counts`` (the badge counts, as on ``stream_close``) from its report, when it has one."""
-    try:
-        report = daemon.store.get(card["id"]).report
-        return {**card, "counts": issue_counts(report)}
-    except (KeyError, OSError, ValueError):
-        return card
-
-
 def _sse(event: dict) -> str:
     return f"event: {event['type']}\ndata: {json.dumps(event)}\n\n"
 
@@ -601,7 +592,7 @@ def create_app(
         offset: int = Query(0, ge=0),
     ) -> dict:
         cards = daemon.store.list(since=since, src=src, issues=issues, link=link, ours=ours, label=label)
-        page = [_with_counts(daemon, card) for card in cards[offset : offset + limit]]
+        page = [daemon.store.with_counts(card) for card in cards[offset : offset + limit]]
         return {"total": len(cards), "offset": offset, "limit": limit, "recordings": page}
 
     @app.post("/api/recordings/prune", response_model=PruneOut, responses=ERRORS)

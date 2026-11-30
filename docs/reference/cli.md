@@ -33,7 +33,7 @@ stderr.
 | ------- | ------------ |
 | `capture --host H [--port 17000] --module T [--callsign CALL] [--suffix B] [--no-lstn-fallback] [--data DIR] [--only-sources CALL,...] [--json]` | Links listen-only to one module and records every stream until Ctrl-C or SIGTERM. If the reflector refuses `LSTN` it links with `CONN` instead, unless `--no-lstn-fallback` is given: then it exits 2 with the refusal reason. One line per recording (`id  SRC → DST  frames  whole`); with `--json`, `{"event": "link", ...}` on every link state change and `{"event": "recording", "report": {...}}` per recording. On stop it writes what is still open, sends `DISC` and exits 0 |
 | `report <id\|folder> [--json]` | The report in words, or the report JSON. Exit 1 when the recording is not whole |
-| `recordings ls [--since UTC] [--src CALL] [--issues] [--json]` | Cards, newest first. `--since` takes an ISO prefix (`2026-11-29`, `2026-11-29T15:00`); `--issues` keeps those not whole |
+| `recordings ls [--since UTC] [--src CALL] [--issues] [--json]` | Cards, newest first. `--since` takes an ISO prefix (`2026-11-29`, `2026-11-29T15:00`); `--issues` keeps those not whole; `--json` cards carry `counts` (as `GET /api/recordings` lists them), with or without the daemon |
 | `recordings show <id> [--json]` | The card and the report; JSON is `{"card": ..., "report": ...}` |
 | `recordings label <id> [--label L] [--notes N] [--tag T ...]` | Sets the label, notes or tags (`--tag` repeated replaces the tags) |
 | `recordings rm <id> --yes` | Deletes the recording; without `--yes` it refuses (exit 2) |
