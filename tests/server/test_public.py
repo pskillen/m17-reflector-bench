@@ -1,4 +1,4 @@
-"""``http.public_url``: the bench behind a reverse proxy that strips the base path and sends the public Host. Requests
+"""``http.public_url``: the web view behind a reverse proxy that strips the base path and sends the public Host. Requests
 are made to 127.0.0.1 with the headers such a proxy would send; ``m17.example.test`` is never resolved. The only
 reflector is the loopback fake, and it never receives a stream unless a test says the public URL may transmit."""
 
@@ -14,7 +14,7 @@ from pathlib import Path
 import httpx
 import pytest
 from server._server_helpers import wait_until, write_config
-from starlette.responses import PlainTextResponse
+from starlette.responses import PlainTextResponse, RedirectResponse
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
@@ -23,14 +23,50 @@ from m17bench.cli._common import CliError
 from m17bench.cli.serve import run_serve
 from m17bench.config import ConfigError, load_config, normalise_public_url
 from m17bench.secret import cookie_for
-from m17bench.server.auth import AuthMiddleware
+from m17bench.server.auth import COOKIE, AuthMiddleware
 from m17bench.server.runtime import read_daemon_json
+from m17bench.tx import TxLimits
 
 HOST = "m17.example.test"
 BASE = f"https://{HOST}/m17"
 ORIGIN = f"https://{HOST}"
-PROXIED = {"Host": HOST, "X-Forwarded-Proto": "https"}
+PROXIED = {"Host": HOST, "X-Forwarded-Proto": "https", "X-Forwarded-For": "192.0.2.1"}
 CLIP = "builtin:test_transmission"
+FAST = TxLimits(spacing_s=0.3, busy_quiet_s=0.2, busy_wait_s=0.6)
+
+# Every route the API has, classified for the public URL. A route missing here fails
+# test_every_route_is_classified_for_the_public_url until someone decides what it is.
+ROUTES = {
+    ("GET", "/api/status"): "web",
+    ("GET", "/api/links"): "web",
+    ("POST", "/api/links"): "web",
+    ("PUT", "/api/links/{link_id}"): "web",
+    ("DELETE", "/api/links/{link_id}"): "web",
+    ("POST", "/api/links/{link_id}/up"): "web",
+    ("POST", "/api/links/{link_id}/down"): "web",
+    ("PUT", "/api/links/{link_id}/capture"): "web",
+    ("GET", "/api/recordings"): "web",
+    ("GET", "/api/recordings/{rec_id}"): "web",
+    ("GET", "/api/recordings/{rec_id}/report"): "web",
+    ("GET", "/api/recordings/{rec_id}/files/{name}"): "web",
+    ("PATCH", "/api/recordings/{rec_id}"): "web",
+    ("DELETE", "/api/recordings/{rec_id}"): "web",
+    ("POST", "/api/recordings/prune"): "web",
+    ("POST", "/api/token/rotate"): "web",
+    ("GET", "/api/pair"): "web",
+    ("GET", "/api/pair.svg"): "web",
+    ("GET", "/api/tls"): "web",
+    ("GET", "/api/tls/ca.pem"): "web",
+    ("GET", "/api/tls/ca.crt"): "web",
+    ("GET", "/api/events"): "web",
+    ("POST", "/api/tx/disarm"): "web",
+    ("POST", "/api/tx/stop"): "web",
+    ("PUT", "/api/echo"): "web",
+    ("POST", "/api/tx/arm"): "transmit",
+    ("POST", "/api/sends"): "transmit",
+    ("GET", "/api/openapi.json"): "refused",
+}
+MADE_UP = {"{link_id}": "zz-none", "{rec_id}": "20260101T000000Z-none", "{name}": "report.json"}
 
 
 @pytest.fixture(autouse=True)
@@ -42,15 +78,18 @@ def no_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 class Bench:
     def __init__(self, fake, data: Path, config: Path, base: str, token: str, out: io.StringIO) -> None:
-        self.fake, self.data, self.config, self.base, self.token, self.out = fake, data, config, base, token, out
+        self.fake, self.data, self.config, self.base, self.token = fake, data, config, base, token
+        self.out = out
 
     def local(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(base_url=self.base, headers={"Authorization": f"Bearer {self.token}"}, timeout=5)
 
+    def paired(self) -> dict[str, str]:
+        """The headers of a paired browser on the public URL, as the proxy passes them on."""
+        return {**PROXIED, "Cookie": f"{COOKIE}={cookie_for(self.token)}", "Origin": ORIGIN}
+
     def public(self, **headers: str) -> httpx.AsyncClient:
-        """As the proxy would call, with the token as a Bearer header."""
-        headers = {**PROXIED, "Authorization": f"Bearer {self.token}", **headers}
-        return httpx.AsyncClient(base_url=self.base, headers=headers, timeout=5)
+        return httpx.AsyncClient(base_url=self.base, headers={**self.paired(), **headers}, timeout=5)
 
     def anon(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(base_url=self.base, timeout=5)
@@ -62,6 +101,7 @@ class Bench:
 @contextlib.asynccontextmanager
 async def serving(fake, tmp_path: Path, http: dict | None = None, **link) -> AsyncIterator[Bench]:
     host, port = await fake.start()
+    tmp_path.mkdir(parents=True, exist_ok=True)
     data = tmp_path / "data"
     config = write_config(tmp_path / "config.json", data, host, port, **link)
     raw = json.loads(config.read_text())
@@ -70,7 +110,7 @@ async def serving(fake, tmp_path: Path, http: dict | None = None, **link) -> Asy
     args = build_parser().parse_args(["--config", str(config), "serve", "--data", str(data), "--port", "0"])
     stop = asyncio.Event()
     out = io.StringIO()
-    task = asyncio.create_task(run_serve(args, stop=stop, out=out))
+    task = asyncio.create_task(run_serve(args, stop=stop, out=out, tx_limits=FAST))
     try:
         await wait_until(lambda: read_daemon_json(data) is not None or task.done())
         state = read_daemon_json(data)
@@ -83,12 +123,30 @@ async def serving(fake, tmp_path: Path, http: dict | None = None, **link) -> Asy
         await fake.stop()
 
 
-async def armed(c: httpx.AsyncClient) -> bool:
-    return (await c.get("/api/status")).json()["tx"]["armed"]
+def refused(r: httpx.Response, code: str) -> bool:
+    return r.status_code == 403 and r.json()["refusal"] == code
 
 
-def refused(r: httpx.Response) -> bool:
-    return r.status_code == 403 and r.json()["refusal"] == "public_host"
+async def first_line(c: httpx.AsyncClient, path: str, **kw) -> tuple[int, str | None]:
+    """The status of a streamed GET and its first line, closing it there."""
+    async with c.stream("GET", path, **kw) as resp:
+        if resp.status_code != 200:
+            await resp.aread()
+            return resp.status_code, None
+        async for line in resp.aiter_lines():
+            return 200, line
+    return 200, None
+
+
+async def talking(c: httpx.AsyncClient) -> None:
+    """Until the link is linked in talk mode with its designation, as a send needs."""
+    for _ in range(250):
+        [link] = (await c.get("/api/links")).json()
+        status = link["status"] or {}
+        if link["state"] == "linked" and status.get("mode") == "talk" and status.get("designation"):
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError("the link did not reach talk mode")
 
 
 def test_public_host_is_accepted_and_every_other_host_still_refused(fake_reflector, tmp_path: Path) -> None:
@@ -96,7 +154,7 @@ def test_public_host_is_accepted_and_every_other_host_still_refused(fake_reflect
         async with serving(fake_reflector(), tmp_path) as bench, bench.anon() as anon:
             for host in (HOST, f"{HOST}:443", HOST.upper()):
                 r = await anon.get("/api/status", headers={"Host": host})
-                assert r.status_code == 401, host  # the token is still required
+                assert r.status_code == 401, host  # the cookie is still required
             for host in (
                 "evil.example.test",
                 f"{HOST}.evil.test",
@@ -114,41 +172,241 @@ def test_public_host_is_accepted_and_every_other_host_still_refused(fake_reflect
     asyncio.run(body())
 
 
-def test_pairing_cookie_redirect_and_origin_on_the_public_url(fake_reflector, tmp_path: Path) -> None:
+def test_pairing_only_at_the_base_with_a_secure_cookie_under_its_path(fake_reflector, tmp_path: Path) -> None:
     async def body() -> None:
         async with serving(fake_reflector(), tmp_path) as bench, bench.anon() as anon:
-            r = await anon.get("/api/status", params={"t": bench.token, "limit": "1"}, headers=PROXIED)
+            r = await anon.get("/api/status", params={"t": bench.token}, headers=PROXIED)
+            assert refused(r, "public_route") and "set-cookie" not in r.headers
+            assert (await anon.get("/", params={"t": "0" * 32}, headers=PROXIED)).status_code == 401
+
+            r = await anon.get("/", params={"t": bench.token}, headers=PROXIED)
             assert r.status_code == 200
-            assert f'content="0;url={BASE}/api/status?limit=1"' in r.text
-            cookie = r.headers["set-cookie"].lower()
-            attributes = {part.strip() for part in cookie.split(";")}
-            assert {"path=/m17", "secure", "httponly", "samesite=strict"} <= attributes
+            assert f'content="0;url={BASE}/"' in r.text
+            name, _, rest = r.headers["set-cookie"].partition("=")
+            assert name == "m17bench"
+            attributes = {part.strip() for part in rest.lower().split(";")}
+            assert {"path=/m17/", "secure", "httponly", "samesite=strict"} <= attributes
 
             # On the listen address the cookie is as it was: the whole host, and not Secure over plain HTTP.
-            local = await anon.get("/", params={"t": bench.token})
+            anon.cookies.clear()
+            local = await anon.get("/api/status", params={"t": bench.token})
+            assert local.status_code == 200 and local.headers["set-cookie"].startswith("m17bench=")
             attributes = {part.strip() for part in local.headers["set-cookie"].lower().split(";")}
             assert "path=/" in attributes and "secure" not in attributes
-
             anon.cookies.clear()
-            headers = {**PROXIED, "Cookie": f"mb={cookie_for(bench.token)}"}
+
+            headers = {k: v for k, v in bench.paired().items() if k != "Origin"}
             assert (await anon.get("/api/status", headers=headers)).status_code == 200
             for origin in (None, f"http://{HOST}", "https://evil.example.test", bench.base):
                 extra = {} if origin is None else {"Origin": origin}
                 r = await anon.put("/api/links/m17-tst/capture", json={"on": False}, headers={**headers, **extra})
                 assert r.status_code == 403 and r.json() == {"error": "Origin must match Host"}, origin
-            r = await anon.put("/api/links/m17-tst/capture", json={"on": False}, headers={**headers, "Origin": ORIGIN})
+            r = await anon.put("/api/links/m17-tst/capture", json={"on": False}, headers=bench.paired())
             assert r.status_code == 200 and r.json()["capture"] is False
             # The public origin is no good on the listen address.
             r = await anon.put(
                 "/api/links/m17-tst/capture",
                 json={"on": True},
-                headers={"Cookie": f"mb={cookie_for(bench.token)}", "Origin": ORIGIN},
+                headers={"Cookie": f"m17bench={cookie_for(bench.token)}", "Origin": ORIGIN},
             )
             assert r.status_code == 403
 
-            # A redirect the framework makes itself (a trailing slash) stays under the base path.
-            r = await anon.get("/api/status/", headers=headers)
-            assert r.status_code == 307 and r.headers["location"] == f"{BASE}/api/status"
+    asyncio.run(body())
+
+
+def test_the_agent_token_is_refused_through_the_public_url(fake_reflector, tmp_path: Path) -> None:
+    async def body() -> None:
+        async with serving(fake_reflector(), tmp_path) as bench, bench.anon() as anon:
+            bearer = {"Authorization": f"Bearer {bench.token}"}
+            for headers in (
+                {"Host": HOST, **bearer},
+                {**PROXIED, **bearer},
+                {"X-Forwarded-For": "192.0.2.1", **bearer},  # a proxy that forgot to set Host
+                {"Cf-Connecting-Ip": "192.0.2.1", **bearer},
+                {**bench.paired(), **bearer},  # a good cookie does not excuse it
+                {**bench.paired(), "Authorization": "Basic eDp5"},
+            ):
+                r = await anon.get("/api/status", headers=headers)
+                assert refused(r, "public_bearer"), headers
+                assert "loopback and the LAN only" in r.json()["error"]
+            # Loopback, no proxy header: the token works as before.
+            assert (await anon.get("/api/status", headers=bearer)).status_code == 200
+
+    asyncio.run(body())
+
+
+def test_public_events_need_the_public_origin(fake_reflector, tmp_path: Path) -> None:
+    async def body() -> None:
+        async with serving(fake_reflector(), tmp_path) as bench, bench.anon() as anon:
+            no_origin = {k: v for k, v in bench.paired().items() if k != "Origin"}
+            status, _ = await first_line(anon, "/api/events", headers=no_origin)
+            assert status == 403
+            status, _ = await first_line(
+                anon, "/api/events", headers={**no_origin, "Origin": "https://evil.example.test"}
+            )
+            assert status == 403
+            status, line = await first_line(anon, "/api/events", headers=bench.paired(), timeout=None)
+            assert status == 200 and line is not None
+            # Locally a read still needs no Origin.
+            async with bench.local() as local:
+                assert (await first_line(local, "/api/events", timeout=None))[0] == 200
+
+    asyncio.run(body())
+
+
+async def _call(c: httpx.AsyncClient, method: str, template: str) -> httpx.Response | int:
+    path = template
+    for placeholder, value in MADE_UP.items():
+        path = path.replace(placeholder, value)
+    if (method, template) == ("GET", "/api/events"):
+        return (await first_line(c, path, timeout=None))[0]
+    return await c.request(method, path)
+
+
+def _status(r: httpx.Response | int) -> int:
+    return r if isinstance(r, int) else r.status_code
+
+
+def test_every_route_is_classified_for_the_public_url(fake_reflector, tmp_path: Path) -> None:
+    """A new route fails here until it has a kind in ROUTES (and a row in PUBLIC_ROUTES if the web view needs it)."""
+
+    async def check(http: dict, transmit: bool) -> None:
+        async with serving(fake_reflector(), tmp_path / str(transmit), http=http) as bench:
+            async with bench.local() as local:
+                spec = (await local.get("/api/openapi.json")).json()
+                routes = {(m.upper(), path) for path, methods in spec["paths"].items() for m in methods}
+                assert set(ROUTES) == routes | {("GET", "/api/openapi.json")}
+            rotate = ("POST", "/api/token/rotate")
+            async with bench.public() as public:
+                for (method, template), kind in sorted(ROUTES.items()):
+                    if (method, template) == rotate:
+                        continue  # last: it changes the cookie
+                    r = await _call(public, method, template)
+                    where = (method, template, transmit)
+                    if kind == "web" or (kind == "transmit" and transmit):
+                        assert _status(r) != 403, where
+                    elif kind == "transmit":
+                        assert refused(r, "public_transmit"), where
+                    else:
+                        assert refused(r, "public_route"), where
+                    if (method, template) == ("POST", "/api/tx/arm") and transmit:
+                        assert (await public.post("/api/tx/disarm")).status_code == 200
+                for method, path in (
+                    ("GET", "/"),
+                    ("HEAD", "/api/status"),
+                    ("OPTIONS", "/api/status"),
+                    ("POST", "/api/not-a-route"),
+                    ("DELETE", "/api/not-a-route"),
+                    ("POST", "/api/tx/arm/"),
+                    ("GET", "/api/status/"),
+                    ("GET", "/api/recordings/a/b/c/d"),
+                ):
+                    r = await public.request(method, path)
+                    assert r.status_code == 403, (method, path)
+                    assert method == "HEAD" or refused(r, "public_route"), (method, path)
+                assert (await public.post(rotate[1])).status_code == 204
+            assert bench.streams() == []
+
+    async def body() -> None:
+        await check({"public_url": f"{BASE}/"}, transmit=False)
+        await check({"public_url": f"{BASE}/", "public_allow_transmit": True}, transmit=True)
+
+    asyncio.run(body())
+
+
+# The writes that arm or can lead to a send.
+TRANSMITS = [
+    ("POST", "/api/tx/arm", None),
+    ("POST", "/api/tx/arm", {"minutes": 1, "public_ok": ["reflector.example.test"]}),
+    ("POST", "/api/sends", {"clip": CLIP}),
+    ("PUT", "/api/echo", {"enabled": True}),
+    ("PUT", "/api/echo", {"sources": ["AB1CD"]}),
+    ("PUT", "/api/echo", {"enabled": False, "delay_s": 1}),
+    ("PUT", "/api/echo", {}),
+]
+
+
+def test_public_requests_cannot_arm_or_send(fake_reflector, tmp_path: Path) -> None:
+    async def body() -> None:
+        async with serving(fake_reflector(), tmp_path) as bench:
+            await wait_until(lambda: bench.fake.clients)
+            cookie = f"m17bench={cookie_for(bench.token)}"
+            # A proxy that forgot to set Host sends the listener's own: its other headers still make the request public.
+            forgot = {"X-Forwarded-Proto": "https", "Cookie": cookie, "Origin": ORIGIN}
+            cloudflare = {"Cf-Connecting-Ip": "192.0.2.1", "Cookie": cookie, "Origin": ORIGIN}
+            async with bench.local() as local, bench.anon() as anon:
+                for headers in (bench.paired(), forgot, cloudflare):
+                    for method, path, data in TRANSMITS:
+                        r = await anon.request(method, path, json=data, headers=headers)
+                        assert refused(r, "public_transmit"), (method, path, data, headers, r.text)
+                    status = (await local.get("/api/status")).json()
+                    assert status["tx"]["armed"] is False and status["echo"]["enabled"] is False
+                    assert status["tx"]["public_ok"] == [] and status["echo"]["sources"] == []
+                # Without the cookie it is still 401, not a hint about what is refused.
+                assert (await anon.post("/api/tx/arm", headers=PROXIED)).status_code == 401
+
+                # Armed from the computer itself: the public URL still cannot send, or move or start a link.
+                assert (await local.post("/api/tx/arm")).status_code == 200
+                async with bench.public() as public:
+                    for method, path, data in TRANSMITS:
+                        r = await public.request(method, path, json=data)
+                        assert refused(r, "public_transmit"), (method, path, data)
+                    new = {"host": "127.0.0.1", "port": 9, "module": "A"}
+                    assert refused(await public.post("/api/links", json=new), "public_transmit")
+                    assert refused(await public.put("/api/links/m17-tst", json={"module": "A"}), "public_transmit")
+                    assert refused(await public.post("/api/links/m17-tst/up"), "public_transmit")
+                    assert (await public.put("/api/links/m17-tst/capture", json={"on": False})).status_code == 200
+                    assert (await public.post("/api/links/m17-tst/down")).status_code == 200
+                    r = await public.put("/api/links/m17-tst/capture", json={"on": True})
+                    assert refused(r, "public_transmit")
+                    [link] = (await local.get("/api/links")).json()
+                    assert link["module"] == "T" and link["running"] is False
+                    # Stopping is always allowed.
+                    assert (await public.put("/api/echo", json={"enabled": False})).status_code == 200
+                    assert (await public.post("/api/tx/stop")).status_code == 200
+                    r = await public.post("/api/tx/disarm")
+                    assert r.status_code == 200 and r.json()["armed"] is False
+                    # Disarmed again, links are managed as usual.
+                    assert (await public.post("/api/links/m17-tst/up")).status_code == 200
+                    assert (await public.get("/api/recordings")).status_code == 200
+                    assert (await public.get("/api/status")).status_code == 200
+            assert bench.streams() == []
+
+    asyncio.run(body())
+
+
+def test_public_allow_transmit_arms_and_sends_to_the_loopback_fake(fake_reflector, tmp_path: Path) -> None:
+    async def body() -> None:
+        http = {"public_url": BASE, "public_allow_transmit": True}
+        async with serving(fake_reflector(), tmp_path, http=http) as bench, bench.public() as public:
+            await wait_until(lambda: bench.fake.clients)
+            assert (await public.put("/api/echo", json={"delay_s": 1})).status_code == 200
+            r = await public.post("/api/tx/arm", json={"minutes": 1})
+            assert r.status_code == 200 and r.json()["armed"] is True
+            await talking(public)
+            r = await public.post("/api/sends", json={"clip": CLIP})
+            assert r.status_code == 202, r.text
+            await wait_until(lambda: any(d[:4] == b"M17 " for d in bench.streams()), timeout=10)
+            assert not any(d[:4] == b"M17P" for d in bench.streams())
+            assert (await public.post("/api/tx/stop")).status_code == 200
+            assert (await public.post("/api/tx/disarm")).status_code == 200
+            assert "arming and sending from there: ALLOWED" in bench.out.getvalue()
+
+    asyncio.run(body())
+
+
+def test_status_reports_access_for_the_asking_request(fake_reflector, tmp_path: Path) -> None:
+    async def body() -> None:
+        async with (
+            serving(fake_reflector(), tmp_path / "off") as bench,
+            bench.local() as local,
+            bench.public() as public,
+        ):
+            assert (await local.get("/api/status")).json()["access"] == {"public": False, "transmit": True}
+            assert (await public.get("/api/status")).json()["access"] == {"public": True, "transmit": False}
+        http = {"public_url": BASE, "public_allow_transmit": True}
+        async with serving(fake_reflector(), tmp_path / "on", http=http) as bench, bench.public() as public:
+            assert (await public.get("/api/status")).json()["access"] == {"public": True, "transmit": True}
 
     asyncio.run(body())
 
@@ -170,143 +428,28 @@ def test_pairing_links_use_the_public_url(fake_reflector, tmp_path: Path, capsys
     asyncio.run(body())
 
 
-# Every write the API has: (method, path, body). Those in REFUSED_PUBLICLY arm or can lead to a send.
-REFUSED_PUBLICLY = [
-    ("POST", "/api/tx/arm", None),
-    ("POST", "/api/tx/arm", {"minutes": 1, "public_ok": ["reflector.example.test"]}),
-    ("POST", "/api/sends", {"clip": CLIP}),
-    ("PUT", "/api/echo", {"enabled": True}),
-    ("PUT", "/api/echo", {"sources": ["AB1CD"]}),
-    ("PUT", "/api/echo", {"enabled": False, "delay_s": 1}),
-    ("PUT", "/api/echo", {}),
-]
-ALLOWED_PUBLICLY = {
-    ("POST", "/api/tx/disarm"),
-    ("POST", "/api/tx/stop"),
-    ("PUT", "/api/echo"),
-    ("POST", "/api/links"),
-    ("PUT", "/api/links/{link_id}"),
-    ("DELETE", "/api/links/{link_id}"),
-    ("POST", "/api/links/{link_id}/up"),
-    ("POST", "/api/links/{link_id}/down"),
-    ("PUT", "/api/links/{link_id}/capture"),
-    ("POST", "/api/recordings/prune"),
-    ("PATCH", "/api/recordings/{rec_id}"),
-    ("DELETE", "/api/recordings/{rec_id}"),
-    ("POST", "/api/token/rotate"),
-}
-
-
-def test_public_requests_cannot_arm_or_send(fake_reflector, tmp_path: Path) -> None:
-    async def body() -> None:
-        async with serving(fake_reflector(), tmp_path) as bench:
-            await wait_until(lambda: bench.fake.clients)
-            cookie = {**PROXIED, "Cookie": f"mb={cookie_for(bench.token)}", "Origin": ORIGIN}
-            # A proxy that forgot to set Host sends the listener's own: its other headers still restrict the request.
-            forgot = {"X-Forwarded-Proto": "https", "Authorization": f"Bearer {bench.token}"}
-            cloudflare = {"Cf-Connecting-Ip": "192.0.2.1", "Authorization": f"Bearer {bench.token}"}
-            async with bench.local() as local, bench.anon() as anon:
-                for headers in (
-                    {**PROXIED, "Authorization": f"Bearer {bench.token}"},
-                    cookie,
-                    {"Host": HOST, "Authorization": f"Bearer {bench.token}"},
-                    forgot,
-                    cloudflare,
-                ):
-                    for method, path, data in REFUSED_PUBLICLY:
-                        r = await anon.request(method, path, json=data, headers=headers)
-                        assert refused(r), (method, path, data, headers, r.text)
-                    status = (await local.get("/api/status")).json()
-                    assert status["tx"]["armed"] is False and status["echo"]["enabled"] is False
-                    assert status["tx"]["public_ok"] == [] and status["echo"]["sources"] == []
-                # Without the token it is still 401, not a hint about what is refused.
-                assert (await anon.post("/api/tx/arm", headers=PROXIED)).status_code == 401
-
-                # Armed from the computer itself: the public URL still cannot send, or move or start a link.
-                assert (await local.post("/api/tx/arm")).status_code == 200
-                async with bench.public() as public:
-                    for method, path, data in REFUSED_PUBLICLY:
-                        assert refused(await public.request(method, path, json=data)), (method, path, data)
-                    new = {"host": "127.0.0.1", "port": 9, "module": "A"}
-                    assert refused(await public.post("/api/links", json=new))
-                    assert refused(await public.put("/api/links/m17-tst", json={"module": "A"}))
-                    assert refused(await public.post("/api/links/m17-tst/up"))
-                    assert (await public.put("/api/links/m17-tst/capture", json={"on": False})).status_code == 200
-                    assert (await public.post("/api/links/m17-tst/down")).status_code == 200
-                    assert refused(await public.put("/api/links/m17-tst/capture", json={"on": True}))
-                    [link] = (await local.get("/api/links")).json()
-                    assert link["module"] == "T" and link["running"] is False
-                    # Stopping is always allowed.
-                    assert (await public.put("/api/echo", json={"enabled": False})).status_code == 200
-                    assert (await public.post("/api/tx/stop")).status_code == 200
-                    r = await public.post("/api/tx/disarm")
-                    assert r.status_code == 200 and r.json()["armed"] is False
-                    # Disarmed again, links are managed as usual.
-                    assert (await public.post("/api/links/m17-tst/up")).status_code == 200
-                    assert (await public.get("/api/recordings")).status_code == 200
-                    assert (await public.get("/api/status")).status_code == 200
-            assert bench.streams() == []
-
-    asyncio.run(body())
-
-
-def test_every_write_route_is_refused_publicly_unless_listed(fake_reflector, tmp_path: Path) -> None:
-    """A new write route is refused through the public URL until someone adds it to the list on purpose."""
-
-    async def body() -> None:
-        async with serving(fake_reflector(), tmp_path) as bench, bench.public() as public, bench.local() as local:
-            spec = (await local.get("/api/openapi.json")).json()
-            writes = {
-                (method.upper(), path)
-                for path, methods in spec["paths"].items()
-                for method in methods
-                if method in ("post", "put", "patch", "delete")
-            }
-            assert ALLOWED_PUBLICLY <= writes
-            for method, path in sorted(writes - ALLOWED_PUBLICLY):
-                assert refused(await public.request(method, path)), (method, path)
-            for method in ("POST", "DELETE"):
-                assert refused(await public.request(method, "/api/not-a-route"))
-            assert refused(await public.post("/api/tx/arm/"))
-            assert writes - ALLOWED_PUBLICLY == {("POST", "/api/tx/arm"), ("POST", "/api/sends")}
-
-    asyncio.run(body())
-
-
-def test_public_allow_transmit_lifts_the_refusal(fake_reflector, tmp_path: Path) -> None:
-    async def body() -> None:
-        http = {"public_url": BASE, "public_allow_transmit": True}
-        async with serving(fake_reflector(), tmp_path, http=http) as bench, bench.public() as public:
-            await wait_until(lambda: bench.fake.clients)
-            r = await public.put("/api/echo", json={"delay_s": 1})
-            assert r.status_code == 200
-            r = await public.post("/api/tx/arm")
-            assert r.status_code == 200 and await armed(public)
-            assert (await public.post("/api/tx/disarm")).status_code == 200
-            assert "arming and sending from there: ALLOWED" in bench.out.getvalue()
-
-    asyncio.run(body())
-
-
 def test_without_a_public_url_nothing_changes(fake_reflector, tmp_path: Path) -> None:
     async def body() -> None:
         async with serving(fake_reflector(), tmp_path, http={}) as bench:
             async with bench.public() as public:
                 assert (await public.get("/api/status")).status_code == 400
             async with bench.local() as local:
-                r = await local.post("/api/tx/arm", headers={"X-Forwarded-Proto": "https"})
+                r = await local.post("/api/tx/arm", headers={"X-Forwarded-For": "192.0.2.1"})
                 assert r.status_code == 200
+                r = await local.get("/api/status", headers={"X-Forwarded-Proto": "https"})
+                assert r.json()["access"] == {"public": False, "transmit": True}
                 assert (await local.get("/api/pair")).json()["url"].startswith("http://127.0.0.1:")
                 await local.post("/api/tx/disarm")
 
     asyncio.run(body())
 
 
-def test_websocket_host_and_origin_on_the_public_url(tmp_path: Path) -> None:
-    class Tokens:
-        def current(self) -> str:
-            return "0" * 32
+class _Tokens:
+    def current(self) -> str:
+        return "0" * 32
 
+
+def test_websocket_host_origin_and_allow_list_on_the_public_url() -> None:
     async def echo(scope, receive, send) -> None:
         if scope["type"] != "websocket":
             return await PlainTextResponse("ok")(scope, receive, send)
@@ -315,19 +458,31 @@ def test_websocket_host_and_origin_on_the_public_url(tmp_path: Path) -> None:
         await ws.send_text("ok")
         await ws.close()
 
-    app = AuthMiddleware(echo, bind="127.0.0.1", tokens=Tokens(), public_url=f"{BASE}/")
+    app = AuthMiddleware(echo, bind="127.0.0.1", tokens=_Tokens(), public_url=f"{BASE}/")
     client = TestClient(app)
-    paired = {"host": HOST, "cookie": f"mb={cookie_for('0' * 32)}"}
-    with client.websocket_connect("/ws", headers={**paired, "origin": ORIGIN}) as ws:
+    paired = {"host": HOST, "cookie": f"m17bench={cookie_for('0' * 32)}"}
+    listed = "/api/events"  # any GET row of PUBLIC_ROUTES: a WebSocket is matched as GET
+    with client.websocket_connect(listed, headers={**paired, "origin": ORIGIN}) as ws:
         assert ws.receive_text() == "ok"
-    for headers in (
-        {**paired, "origin": "https://evil.example.test"},
-        {**paired, "origin": f"http://{HOST}"},
-        {**paired, "host": "evil.example.test", "origin": "https://evil.example.test"},
-        {"host": HOST, "origin": ORIGIN},
+    for path, headers in (
+        (listed, {**paired, "origin": "https://evil.example.test"}),
+        (listed, {**paired, "origin": f"http://{HOST}"}),
+        (listed, {**paired, "host": "evil.example.test", "origin": "https://evil.example.test"}),
+        (listed, {"host": HOST, "origin": ORIGIN}),
+        ("/ws", {**paired, "origin": ORIGIN}),  # not on the allow-list
     ):
-        with pytest.raises(WebSocketDisconnect), client.websocket_connect("/ws", headers=headers) as ws:
+        with pytest.raises(WebSocketDisconnect), client.websocket_connect(path, headers=headers) as ws:
             ws.receive_text()
+
+
+def test_the_apps_own_redirects_stay_under_the_base_path() -> None:
+    async def app(scope, receive, send) -> None:
+        await RedirectResponse(f"http://{HOST}/api/status")(scope, receive, send)
+
+    client = TestClient(AuthMiddleware(app, bind="127.0.0.1", tokens=_Tokens(), public_url=f"{BASE}/"))
+    headers = {"host": HOST, "cookie": f"m17bench={cookie_for('0' * 32)}"}
+    r = client.get("/api/status", headers=headers, follow_redirects=False)
+    assert r.status_code == 307 and r.headers["location"] == f"{BASE}/api/status"
 
 
 @pytest.mark.parametrize(
