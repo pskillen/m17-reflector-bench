@@ -15,6 +15,9 @@ heard, on a desktop or a phone. It reads the same daemon as the CLI and changes 
 
 A browser that is not paired (or whose cookie a token rotation made stale) shows "Not paired: open the pairing link
 from `m17bench pair`" in place of the screen. The page itself and its files need no cookie; everything it reads does.
+On the public URL with `http.auth` `cloudflare` or `off` there is no pairing: the page never shows Not paired there,
+and a lapsed Cloudflare Access token shows "Signed out: reload the page to sign in again"
+([sign-in modes](../public-access/README.md#sign-in-modes)).
 
 ## Screens
 
@@ -153,7 +156,9 @@ refused with "disarm first" while sending is armed or a stream is going out; lin
 - **Access**: the pairing link and its QR code behind **Show** ("this link carries your token"); **Rotate the
   token**, which asks first because every paired browser and script must pair again, this one too (the page shows Not
   paired until it does); the CA certificate download when the daemon serves HTTPS; the public URL, if set, and whether
-  sending from it is on. The listener (`http`) is shown but changes only in the config file.
+  sending from it is on, and its sign-in mode. The listener (`http`) is shown but changes only in the config file. On
+  the public URL in `cloudflare` or `off` mode the pairing link is replaced by "no pairing needed", and the rotate
+  confirmation says it only affects local browsers and scripts.
 
 Recordings can hold other people's callsigns and voices: the page offers no sharing link and keeps nothing about a
 recording in browser storage; its files are served `Cache-Control: no-store`.

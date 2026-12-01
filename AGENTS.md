@@ -40,7 +40,9 @@ How the layers fit together: [docs/reference/architecture.md](docs/reference/arc
 7. **The public URL is the web view's.** A route is reachable there only when it is in `PUBLIC_ROUTES`
    (`server/auth.py`) and classified in `tests/server/test_public.py`; routes that can arm or send are kind `transmit`
    (off unless `http.public_allow_transmit`). The agent token works on loopback and the LAN only. A websocket that
-   takes commands must apply the same rules itself.
+   takes commands must apply the same rules itself. How a public request proves who it is follows `http.auth`: the
+   pairing cookie in `token` mode (the default); `cloudflare` (a verified Cloudflare Access token) and `off` (no
+   proof) are the owner's explicit choice for the public URL only. Local requests need the token in every mode.
 
 ## Working
 
