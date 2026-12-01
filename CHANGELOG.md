@@ -9,6 +9,9 @@ Versions are bare SemVer (`0.1.0`, `0.1.0-rc.1`). Each release on GitHub takes i
 - **Reflectors that ignore listen-only requests.** A reflector that never answers `LSTN` (neither accepting nor
   refusing it) left the link stuck in `linking`, asking every 5 s for ever. The link now falls back to `CONN` after
   three unanswered `LSTN`s, as it already did after a refusal, and says why on the link card (`fallback_reason`).
+- **Echo to a reflector off the LAN.** The Echo screen said "tick the box" when an echo to a public reflector was
+  refused, but had no box. It now shows the confirmation tickbox for each off-LAN reflector echo may send to, sent
+  with Arm (or Confirm while armed) and saved to `tx.public_ok`. Link status gains `off_lan`.
 - **Backing off.** Unanswered link requests are now resent with a doubling wait (5 s up to 5 minutes) instead of
   every 5 s, so a reflector that is down or ignoring us is not hammered.
 

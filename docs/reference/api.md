@@ -101,7 +101,8 @@ A **link** is its config fields (`id`, `kind`, `host`, `port`, `module`, `captur
 came from the reflector, or `null`), `status` (the live link: `mode`
 `listen`/`conn-fallback`/`talk`, `callsign`, `designation`, `relinks`, `last_packet_mono_ns`, `refused_reason`,
 `peer_address` (the reflector's resolved address), `fallback_reason` (why a `conn-fallback` link is not
-listen-only, else `null`); `null` when not running), `error` (why it could not start) and `active_streams` (`stream`, `sid`, `src`, `dst`, `frames`,
+listen-only, else `null`), `off_lan` (whether the resolved address is outside the LAN, so sending there needs the
+host in `tx.public_ok`; `null` until resolved); `null` when not running), `error` (why it could not start) and `active_streams` (`stream`, `sid`, `src`, `dst`, `frames`,
 `missing`).
 
 The **tx state** is `state` (`disarmed`, `armed`, `waiting_for_module`, `transmitting`, `cooling_down`), `armed`,

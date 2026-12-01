@@ -76,6 +76,7 @@ class LinkStatusOut(BaseModel):
     refused_reason: str | None
     peer_address: str | None = None
     fallback_reason: str | None = None
+    off_lan: bool | None = None
 
 
 class ActiveStream(BaseModel):
