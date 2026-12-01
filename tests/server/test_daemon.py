@@ -216,3 +216,48 @@ def test_start_send_counts_the_send_as_ours_from_acceptance(fake_reflector, tmp_
             await fake.stop()
 
     asyncio.run(body())
+
+
+def test_link_status_says_whether_the_reflector_is_off_the_lan(fake_reflector, tmp_path: Path, monkeypatch) -> None:
+    async def body() -> None:
+        fake = fake_reflector()
+        host, port = await fake.start()
+        config_path = write_config(tmp_path / "config.json", tmp_path / "data", host, port)
+        daemon = Daemon(load_config(config_path), config_path=config_path, decoders=[])
+        await daemon.start()
+        try:
+            await wait_until(lambda: fake.clients)
+            [link] = daemon.links()
+            assert link["status"]["off_lan"] is False  # the fake is on 127.0.0.1
+            monkeypatch.setattr("m17bench.daemon.is_lan_or_loopback", lambda address: False)
+            [link] = daemon.links()
+            assert link["status"]["off_lan"] is True
+        finally:
+            await daemon.stop()
+            await fake.stop()
+
+    asyncio.run(body())
+
+
+def test_arming_with_public_ok_announces_the_saved_hosts(fake_reflector, tmp_path: Path) -> None:
+    async def body() -> None:
+        fake = fake_reflector()
+        host, port = await fake.start()
+        config_path = write_config(tmp_path / "config.json", tmp_path / "data", host, port)
+        raw = json.loads(config_path.read_text())
+        raw["operator_callsign"] = "N0CALL"
+        config_path.write_text(json.dumps(raw))
+        daemon = Daemon(load_config(config_path), config_path=config_path, decoders=[])
+        sub = daemon.events.subscribe({"tx_state"})
+        await daemon.start()
+        try:
+            await daemon.arm(1, ["reflector.example.test"])
+            states = []
+            while (event := await sub.get(0.2)) is not None:
+                states.append(event)
+            assert states[-1]["armed"] is True and states[-1]["public_ok"] == ["reflector.example.test"]
+        finally:
+            await daemon.stop()
+            await fake.stop()
+
+    asyncio.run(body())

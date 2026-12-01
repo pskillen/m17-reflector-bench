@@ -34,6 +34,7 @@ from m17bench.config import (
 )
 from m17bench.links.base import LinkState, LinkStatus, LinkTimers
 from m17bench.links.client import CallsignError, ClientLink, link_callsign
+from m17bench.netaddr import is_lan_or_loopback
 from m17bench.protocol.address import CLIENT_CALLSIGN_RE
 from m17bench.protocol.packets import FN_LAST, StreamPacket, classify
 from m17bench.store.clips import ClipError, ClipStore
@@ -166,8 +167,11 @@ class EventHub:
 
 
 def status_json(status: LinkStatus) -> dict:
+    """A link status for the API and events, plus ``off_lan``: whether the reflector's address is outside the LAN (the
+    transmit guard's ``public_unacknowledged`` test), ``None`` until it is resolved."""
     out = dataclasses.asdict(status)
     out["state"] = str(status.state)
+    out["off_lan"] = None if not status.peer_address else not is_lan_or_loopback(status.peer_address)
     return out
 
 
@@ -569,6 +573,8 @@ class Daemon:
         if added:
             self.cfg.tx["public_ok"] = [*self.cfg.tx.get("public_ok", []), *added]
             self._save()
+            # The guard announced the arm before the hosts were added: announce the state again with them.
+            self.events.publish({"type": "tx_state", **self.tx_state()})
         return self.tx_state()
 
     async def disarm(self) -> dict:
