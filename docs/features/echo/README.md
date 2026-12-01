@@ -16,6 +16,12 @@ Whether echo is on is never saved: like arming, it is off whenever the daemon st
 sending either; with sending disarmed every echo is refused with `disarmed` and nothing goes out. Arm with
 `m17bench arm` first. Turning echo off drops an echo still waiting.
 
+A reflector outside the LAN also needs confirming once, as for any send: until its host is in `tx.public_ok`, every
+echo to it is refused with `public_unacknowledged`. The Echo screen shows a tickbox for each such reflector echo may
+send to (its `target`, else every running link whose `off_lan` is true). Ticked, the confirmation goes with Arm; if
+sending is already armed, Confirm re-arms for the time left with it. Either way the host is saved to `tx.public_ok`
+and the tickbox goes. From the command line, `m17bench arm --public-ok <host>` does the same.
+
 ## Which streams are echoed
 
 When a received stream closes on a link (recorded or not), echo takes the first rule that applies:

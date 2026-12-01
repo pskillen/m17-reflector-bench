@@ -9,7 +9,7 @@ import { api } from "../api.js";
 import { clockTime, useNow } from "../format.js";
 import { refusalWords } from "../refusals.js";
 import { access, echo, links, setEcho, tx } from "../state.js";
-import { ArmControl } from "./send.js";
+import { ArmControl, armSending } from "./send.js";
 
 const html = htm.bind(h);
 
@@ -182,9 +182,46 @@ function Recent({ rows }) {
   </ul>`;
 }
 
+// The reflectors echo may send to that are off the LAN and not yet in tx.public_ok: the links it targets (its
+// `target`, else every running link) whose resolved address is outside the LAN.
+function unconfirmedHosts(target) {
+  const confirmed = new Set((tx.value?.public_ok ?? []).map((host) => String(host).trim().toLowerCase()));
+  const hosts = links.value
+    .filter((link) => link.running && (!target || link.id === target) && link.status?.off_lan)
+    .map((link) => link.host)
+    .filter((host) => !confirmed.has(String(host).trim().toLowerCase()));
+  return [...new Set(hosts)];
+}
+
+// The acknowledgement for those reflectors: ticked, it goes with the next arm (or, already armed, with a re-arm for
+// the time left), which saves the hosts to tx.public_ok. Without it every echo is refused public_unacknowledged.
+function PublicOk({ hosts, acked, setAcked, armed, onRefuse }) {
+  const [busy, setBusy] = useState(false);
+  async function confirm() {
+    setBusy(true);
+    try {
+      const minutes = Math.max(1, Math.ceil((tx.value?.remaining_s ?? 60) / 60));
+      await armSending({ minutes: String(minutes), publicOk: hosts });
+    } catch (failure) {
+      onRefuse(failure);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return html`<div class="row" data-test="echo-public-ok-row">
+    <label class="toggle">
+      <input type="checkbox" checked=${acked} onChange=${(event) => setAcked(event.currentTarget.checked)} data-test="echo-public-ok" />
+      I mean to send to ${hosts.join(", ")}, ${hosts.length === 1 ? "a reflector" : "reflectors"} outside this LAN (saved to tx.public_ok)
+    </label>
+    ${armed &&
+    html`<button type="button" onClick=${confirm} disabled=${busy || !acked} data-test="echo-public-ok-confirm">Confirm</button>`}
+  </div>`;
+}
+
 export function Echo() {
   const state = echo.value;
   const [busy, setBusy] = useState(false);
+  const [acked, setAcked] = useState(false);
   const [errors, setErrors] = useState({});
   const [refusal, setRefusal] = useState(null);
   const canSend = access.value.transmit;
@@ -207,6 +244,8 @@ export function Echo() {
   }
 
   if (!state) return html`<p class="muted">Reading the echo settings…</p>`;
+  const hosts = canSend ? unconfirmedHosts(state.target) : [];
+  const onRefuse = (f) => setRefusal(f.refusal ? refusalWords(f.refusal, {}, f.error) : f.error ?? f.message);
   return html`<div class="echo">
     <section class="panel" aria-label="Echo">
       <h2>Echo</h2>
@@ -219,9 +258,10 @@ export function Echo() {
       !armed &&
       html`<div class="echo-disarmed" data-test="echo-disarmed">
         <p>Echo replies only while sending is armed.</p>
-        <div class="row"><${ArmControl} prefix="echo" onRefuse=${(f) => setRefusal(f.refusal ? refusalWords(f.refusal, {}, f.error) : f.error ?? f.message)} /></div>
+        <div class="row"><${ArmControl} prefix="echo" publicOk=${acked && hosts.length ? hosts : null} onRefuse=${onRefuse} /></div>
       </div>`}
       ${canSend && armed && html`<div class="row"><${ArmControl} prefix="echo" /></div>`}
+      ${hosts.length > 0 && html`<${PublicOk} hosts=${hosts} acked=${acked} setAcked=${setAcked} armed=${armed} onRefuse=${onRefuse} />`}
       ${refusal && html`<p class="error" role="alert" data-test="echo-refusal">${refusal}</p>`}
       <${Now} state=${state} />
     </section>

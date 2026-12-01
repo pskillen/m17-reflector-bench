@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from e2e.conftest import Bench, until
 from playwright.sync_api import Page, expect
@@ -103,3 +105,49 @@ def test_echo_has_no_horizontal_scroll_on_a_phone(bench: Bench, page_at) -> None
     page = page_at("phone")
     open_echo(page, bench.pair_url, bench.base_url + "#/echo")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+@pytest.fixture
+def off_lan(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Treat every reflector address as outside the LAN, for the page and the guard alike."""
+    monkeypatch.setattr("m17bench.daemon.is_lan_or_loopback", lambda address: False)
+    monkeypatch.setattr("m17bench.tx.guard.is_lan_or_loopback", lambda address: False)
+
+
+def saved_public_ok(bench: Bench) -> list[str]:
+    return json.loads(bench.config.read_text())["tx"].get("public_ok", [])
+
+
+def test_an_off_lan_reflector_is_confirmed_with_the_arm(bench: Bench, page_at, off_lan) -> None:
+    page = page_at()
+    open_echo(page, bench.pair_url, bench.base_url + "#/echo")
+    box = page.locator("[data-test=echo-public-ok]")
+    expect(box).to_be_visible()
+    expect(page.locator("[data-test=echo-public-ok-row]")).to_contain_text("outside this LAN")
+    expect(page.locator("[data-test=echo-public-ok-confirm]")).to_have_count(0)  # disarmed: it goes with Arm
+    box.check()
+    page.locator("[data-test=echo-arm]").click()
+    expect(page.locator("[data-test=echo-disarm]")).to_be_visible()
+    expect(page.locator("[data-test=echo-public-ok-row]")).to_have_count(0)
+    assert saved_public_ok(bench) == ["127.0.0.1"]
+
+
+def test_an_off_lan_reflector_is_confirmed_while_armed(bench: Bench, page_at, off_lan) -> None:
+    page = page_at()
+    open_echo(page, bench.pair_url, bench.base_url + "#/echo")
+    page.locator("[data-test=echo-arm]").click()  # armed without confirming: echoes would be refused
+    expect(page.locator("[data-test=echo-disarm]")).to_be_visible()
+    confirm = page.locator("[data-test=echo-public-ok-confirm]")
+    expect(confirm).to_be_disabled()
+    page.locator("[data-test=echo-public-ok]").check()
+    confirm.click()
+    expect(page.locator("[data-test=echo-public-ok-row]")).to_have_count(0)
+    expect(page.locator("[data-test=echo-disarm]")).to_be_visible()
+    assert saved_public_ok(bench) == ["127.0.0.1"]
+
+
+def test_a_lan_reflector_needs_no_confirmation(bench: Bench, page_at) -> None:
+    page = page_at()
+    open_echo(page, bench.pair_url, bench.base_url + "#/echo")
+    expect(page.locator("[data-test=echo-arm]")).to_be_visible()
+    expect(page.locator("[data-test=echo-public-ok-row]")).to_have_count(0)
