@@ -13,6 +13,12 @@ origin on writes, WebSockets and ``GET /api/events``, and only the routes in ``P
 login redirect a SameSite=Strict cookie is not sent on the first load. Routes of kind
 ``transmit`` (arming, sending) are refused unless ``public_transmit``. Routes whose answer depends on the body or the
 transmit state check ``request.state.m17bench_public`` themselves.
+
+``auth`` (config ``http.auth``) decides how a public request proves who it is; local requests are the same in every
+mode. ``token`` is the above. ``cloudflare`` needs a valid Cloudflare Access JWT (``server.cloudflare``) on every
+public request, the page included, and takes no cookie and no ``?t=`` there. ``off`` needs nothing: the gateway's
+login is the only one. The Host check, Origin, the route allow-list, the Bearer refusal and the transmit switch hold in
+every mode.
 """
 
 import hmac
@@ -24,7 +30,10 @@ from starlette.requests import HTTPConnection
 from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from m17bench.config import HttpAuth
 from m17bench.secret import SecretError, TokenSource, cookie_for
+from m17bench.server.cloudflare import HEADER as ACCESS_HEADER
+from m17bench.server.cloudflare import AccessDenied, AccessVerifier, KeysUnavailable
 from m17bench.server.runtime import authority_host
 
 SECURITY_HEADERS = {
@@ -39,6 +48,8 @@ SECURITY_HEADERS = {
 _SECURITY_NAMES = {name.lower().encode() for name in SECURITY_HEADERS}
 COOKIE = "m17bench"
 _NOT_PAIRED = "Not paired: open the pairing link from `m17bench pair`"
+_ACCESS_DENIED = "Sign in through Cloudflare Access: this request has no valid Cloudflare Access token"
+_KEYS_UNAVAILABLE = "could not fetch Cloudflare Access keys"
 _WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 _PROXY_HEADERS = (
     "forwarded",
@@ -123,11 +134,20 @@ class AuthMiddleware:
         public_url: str | None = None,
         public_transmit: bool = False,
         script_hash: str | None = None,
+        auth: HttpAuth | None = None,
+        verifier: AccessVerifier | None = None,
     ):
         """``port``, when given, is the listening port: a Host header must carry it or no port at all. ``public_url``
         is normalised (``config.normalise_public_url``). ``script_hash`` (``'sha256-...'``) is the page's inline import
-        map, added to the CSP's ``script-src``."""
+        map, added to the CSP's ``script-src``. ``auth`` is ``config.http_auth``; ``verifier`` checks Cloudflare
+        Access tokens in ``cloudflare`` mode (made from ``auth`` when not given; tests pass one with fake keys)."""
         self.app = app
+        self.auth = auth or HttpAuth()
+        if self.auth.mode == "cloudflare" and verifier is None:
+            if not (self.auth.team and self.auth.aud):
+                raise ValueError("cloudflare mode needs a team and an AUD tag")
+            verifier = AccessVerifier(self.auth.team, self.auth.aud)
+        self.verifier = verifier
         self.security_headers = dict(SECURITY_HEADERS)
         if script_hash is not None:
             policy = SECURITY_HEADERS["Content-Security-Policy"]
@@ -191,7 +211,7 @@ class AuthMiddleware:
                 message = {**message, "headers": headers}
             await send(message)
 
-        response = self._check(request)
+        response = await self._check(request)
         if response is None:
             await self.app(scope, receive, send_with_headers)
         elif scope["type"] == "http":
@@ -208,7 +228,7 @@ class AuthMiddleware:
         else:
             await send({"type": "websocket.close", "code": 1008})
 
-    def _check(self, request: HTTPConnection) -> Response | None:
+    async def _check(self, request: HTTPConnection) -> Response | None:
         hosts = request.headers.getlist("host")
         host = hosts[0] if len(hosts) == 1 else ""
         if not (self._is_public_host(host) or self.host_pattern.fullmatch(host)):
@@ -227,9 +247,12 @@ class AuthMiddleware:
 
         cookie = cookie_for(token)
         path = request.scope["path"]
+        mode = self.auth.mode
         if method == "GET" and "t" in request.query_params:
             if public and path != "/":
                 return public_refusal("public_route")
+            if public and mode != "token":
+                return public_refusal("public_bearer")  # no pairing there: the gateway signs the browser in
             supplied = request.query_params.getlist("t")
             if len(supplied) != 1 or not _matches(supplied[0], token):
                 return JSONResponse({"error": _NOT_PAIRED}, status_code=401)
@@ -238,13 +261,22 @@ class AuthMiddleware:
         authorization = request.headers.getlist("authorization")
         if public and authorization:
             return public_refusal("public_bearer")
+        if public and mode == "cloudflare":
+            assertions = request.headers.getlist(ACCESS_HEADER)
+            try:
+                await self.verifier.verify(assertions[0] if len(assertions) == 1 else None)
+            except AccessDenied:
+                return JSONResponse({"error": _ACCESS_DENIED, "auth": "cloudflare"}, status_code=401)
+            except KeysUnavailable:
+                return JSONResponse({"error": _KEYS_UNAVAILABLE}, status_code=503)
         if method == "GET" and public_route_kind(method, path) == "static":
             return None  # the page and its files: no data, no cookie needed (never a WebSocket: method is None)
         if not public and len(authorization) == 1:
             scheme, _, credential = authorization[0].partition(" ")
             if scheme.lower() == "bearer" and _matches(credential, token):
                 return self._admit(request, token, public)
-        if not _matches(request.cookies.get(COOKIE), cookie):
+        signed_in = public and mode != "token"  # Cloudflare Access verified above, or no proof asked for
+        if not signed_in and not _matches(request.cookies.get(COOKIE), cookie):
             return JSONResponse({"error": _NOT_PAIRED}, status_code=401)
 
         websocket = request.scope["type"] == "websocket"
@@ -275,6 +307,7 @@ class AuthMiddleware:
             httponly=True,
             samesite="strict",
             path=self.cookie_path if public else "/",
+            max_age=int(self.auth.cookie_days * 86400),
             secure=public or request.scope["scheme"] == "https",
         )
         return response

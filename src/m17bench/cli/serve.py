@@ -18,7 +18,7 @@ import uvicorn
 
 from m17bench import tls as bench_tls
 from m17bench.cli._common import EXIT_OK, CliError, add_data_arg, config_of, data_dir_of, error
-from m17bench.config import DEFAULT_HTTP_PORT, ConfigError, normalise_public_url, resolve_tls
+from m17bench.config import DEFAULT_HTTP_PORT, ConfigError, http_auth, normalise_public_url, resolve_tls
 from m17bench.daemon import Daemon
 from m17bench.links.base import LinkTimers
 from m17bench.secret import SecretError, TokenSource
@@ -38,6 +38,15 @@ from m17bench.store.paths import default_config_path
 from m17bench.tx.guard import TxLimits
 
 SHUTDOWN_GRACE_S = 3
+OFF_WARNING = (
+    "http.auth is off: the public URL asks for no sign-in of its own. Anything that reaches the proxy without "
+    "passing Cloudflare Access gets in"
+)
+_SIGN_IN = {
+    "token": lambda auth: f"pairing cookie (lasts {auth.cookie_days:g} days)",
+    "cloudflare": lambda auth: f"Cloudflare Access ({auth.team}.cloudflareaccess.com); no pairing needed there",
+    "off": lambda auth: "NONE (http.auth off); no pairing needed there",
+}
 
 
 def register(subparsers: argparse._SubParsersAction) -> None:
@@ -124,6 +133,7 @@ async def run_serve(
         raise CliError(str(exc)) from None
     try:
         public_url = normalise_public_url(cfg.http.get("public_url"))
+        auth = http_auth(cfg.http)
     except ConfigError as exc:
         raise CliError(str(exc)) from None
     public_transmit = cfg.http.get("public_allow_transmit") is True
@@ -155,6 +165,7 @@ async def run_serve(
         port=port,
         public_url=public_url,
         public_transmit=public_transmit,
+        auth=auth,
     )
     server = _Server(
         uvicorn.Config(
@@ -196,6 +207,7 @@ async def run_serve(
             ca=files.ca if files else None,
             started_utc=daemon.started_utc,
             public_url=public_url,
+            auth=auth.mode,
         )
         scheme = "https" if secure else "http"
         print(f"m17bench serving on {scheme}://{authority_host(bind)}:{port}", file=out, flush=True)
@@ -204,10 +216,13 @@ async def run_serve(
         if public_url:
             sending = "ALLOWED" if public_transmit else "refused"
             print(f"public URL {public_url}  (arming and sending from there: {sending})", file=out, flush=True)
+            print(f"public URL sign-in: {_SIGN_IN[auth.mode](auth)}", file=out, flush=True)
+            if auth.mode == "off":
+                print(f"m17bench: WARNING: {OFF_WARNING}", file=sys.stderr, flush=True)
         # The URL carries the token: show it only to a person at a terminal, never to a log or a pipe.
         if not out.isatty():
             pair = "run m17bench pair"
-        elif public_url:
+        elif public_url and auth.mode == "token":
             pair = public_pairing_url(public_url, token)
         else:
             pair = pairing_url(bind, port, token, tls=secure)

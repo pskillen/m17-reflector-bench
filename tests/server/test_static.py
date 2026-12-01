@@ -166,7 +166,7 @@ def test_the_live_socket_needs_the_cookie_and_origin_then_says_hello_and_streams
                 hello = await _next(ws, "hello")
                 status = hello["status"]
                 assert status["operator_callsign"] == "N0CALL" and status["links"][0]["id"] == "m17-tst"
-                assert status["access"] == {"public": False, "transmit": True}
+                assert status["access"] == {"public": False, "transmit": True, "auth": "token"}
                 await ws.send(json.dumps({"type": "arm"}))  # ignored: the socket takes no commands
                 async with bench.bearer() as c:
                     assert (await c.post("/api/links/m17-tst/up")).status_code == 200
@@ -198,7 +198,7 @@ def test_the_live_socket_through_the_public_url(fake_reflector, tmp_path, web) -
             proxied = {"X-Forwarded-For": "192.0.2.1", "Cookie": bench.cookie()}
             async with bench.ws(**proxied, Origin=PUBLIC_ORIGIN) as ws:
                 hello = await _next(ws, "hello")
-                assert hello["status"]["access"] == {"public": True, "transmit": False}
+                assert hello["status"]["access"] == {"public": True, "transmit": False, "auth": "token"}
             with pytest.raises(InvalidStatus):
                 async with bench.ws(**proxied, Origin=f"http://127.0.0.1:{bench.port}"):
                     pass
