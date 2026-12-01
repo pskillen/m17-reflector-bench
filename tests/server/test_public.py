@@ -437,11 +437,19 @@ def test_status_reports_access_for_the_asking_request(fake_reflector, tmp_path: 
             bench.local() as local,
             bench.public() as public,
         ):
-            assert (await local.get("/api/status")).json()["access"] == {"public": False, "transmit": True}
-            assert (await public.get("/api/status")).json()["access"] == {"public": True, "transmit": False}
+            assert (await local.get("/api/status")).json()["access"] == {
+                "public": False,
+                "transmit": True,
+                "auth": "token",
+            }
+            assert (await public.get("/api/status")).json()["access"] == {
+                "public": True,
+                "transmit": False,
+                "auth": "token",
+            }
         http = {"public_url": BASE, "public_allow_transmit": True}
         async with serving(fake_reflector(), tmp_path / "on", http=http) as bench, bench.public() as public:
-            assert (await public.get("/api/status")).json()["access"] == {"public": True, "transmit": True}
+            assert (await public.get("/api/status")).json()["access"]["transmit"] is True
 
     asyncio.run(body())
 
@@ -472,7 +480,7 @@ def test_without_a_public_url_nothing_changes(fake_reflector, tmp_path: Path) ->
                 r = await local.post("/api/tx/arm", headers={"X-Forwarded-For": "192.0.2.1"})
                 assert r.status_code == 200
                 r = await local.get("/api/status", headers={"X-Forwarded-Proto": "https"})
-                assert r.json()["access"] == {"public": False, "transmit": True}
+                assert r.json()["access"] == {"public": False, "transmit": True, "auth": "token"}
                 assert (await local.get("/api/pair")).json()["url"].startswith("http://127.0.0.1:")
                 await local.post("/api/tx/disarm")
 

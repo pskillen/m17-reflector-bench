@@ -7,7 +7,9 @@ Fixtures later screens use:
   ``play()``, ``recording_dir()``).
 - ``prefixed_bench``: the same, and the same app also served at ``https://m17.example.test:<port>/m17/`` through
   ``PrefixShim`` (what the owner's nginx does); ``public_base`` and ``pair_url`` are that public URL. For one that may
-  arm and send from there, start ``Bench(tmp_path, prefixed=True, public_transmit=True)`` in the test.
+  arm and send from there, start ``Bench(tmp_path, prefixed=True, public_transmit=True)`` in the test. With
+  ``cloudflare=True`` the public URL is in ``http.auth: "cloudflare"`` mode: the shim adds a
+  ``Cf-Access-Jwt-Assertion`` signed by a key made in the test, served by a fake key fetcher (``cf_keys``).
 - ``page_at``: ``page_at("phone" | "desktop" | (w, h))`` opens a page in a fresh browser context; on a failure each
   page's screenshot and trace go to ``test-results/``.
 
@@ -19,6 +21,7 @@ The browser only ever opens 127.0.0.1, or ``m17.example.test``, which a Chromium
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import socket
@@ -30,18 +33,21 @@ from dataclasses import replace
 from pathlib import Path
 
 import httpx
+import jwt
 import pytest
 import uvicorn
+from cryptography.hazmat.primitives.asymmetric import rsa
 from e2e._proxy import PREFIX, PUBLIC_HOST, PrefixShim, self_signed
 from loopback.fake_reflector import FakeReflector
 from server._server_helpers import write_config
 from streams._streams_helpers import LSD, packet
 
-from m17bench.config import load_config, normalise_public_url
+from m17bench.config import HttpAuth, load_config, normalise_public_url
 from m17bench.daemon import Daemon
 from m17bench.protocol.address import encode_callsign
 from m17bench.secret import TokenSource
 from m17bench.server.app import create_app
+from m17bench.server.cloudflare import AccessVerifier
 from m17bench.store import RecordingStore
 from m17bench.tx import TxLimits
 
@@ -50,6 +56,8 @@ try:
 except ImportError:  # the gate's environment has no `e2e` extra: leave the browser tests out of its collection
     collect_ignore_glob = ["test_*.py"]
 
+CF_TEAM = "benchteam"
+CF_AUD = "e2e" * 20
 RESULTS = Path(__file__).resolve().parents[2] / "test-results"
 VIEWPORTS = {"phone": (375, 812), "desktop": (1280, 800)}
 FAST = TxLimits(spacing_s=0.3, busy_quiet_s=0.2, busy_wait_s=0.6)
@@ -84,9 +92,17 @@ class Bench:
     ``https://m17.example.test:<port2>/m17/``."""
 
     def __init__(
-        self, tmp_path: Path, *, prefixed: bool = False, tx_limits: TxLimits = FAST, public_transmit: bool = False
+        self,
+        tmp_path: Path,
+        *,
+        prefixed: bool = False,
+        tx_limits: TxLimits = FAST,
+        public_transmit: bool = False,
+        cloudflare: bool = False,
     ) -> None:
         self.tmp_path = tmp_path
+        self.cloudflare = cloudflare
+        self.cf_keys: list[str] = []  # the URLs the fake key fetcher was asked for
         self.prefixed = prefixed
         self.public_transmit = public_transmit
         self.tx_limits = tx_limits
@@ -132,6 +148,10 @@ class Bench:
             daemon = Daemon(
                 load_config(self.config), config_path=self.config, data_dir=self.data, tx_limits=self.tx_limits
             )
+            auth, verifier, add = HttpAuth(), None, None
+            if self.cloudflare:
+                auth = HttpAuth(mode="cloudflare", team=CF_TEAM, aud=CF_AUD)
+                verifier, add = self._cloudflare()
             app = create_app(
                 daemon,
                 bind="127.0.0.1",
@@ -139,6 +159,8 @@ class Bench:
                 port=self.port,
                 public_url=public_url,
                 public_transmit=self.public_transmit,
+                auth=auth,
+                verifier=verifier,
             )
             common = {
                 "access_log": False,
@@ -150,7 +172,7 @@ class Bench:
             sockets = [direct]
             if public is not None:
                 cert, key = self_signed(PUBLIC_HOST, self.tmp_path / "proxy")
-                shim = PrefixShim(app, PREFIX)
+                shim = PrefixShim(app, PREFIX, add=add)
                 config = uvicorn.Config(shim, lifespan="off", ssl_certfile=str(cert), ssl_keyfile=str(key), **common)
                 servers.append(uvicorn.Server(config))
                 sockets.append(public)
@@ -174,6 +196,20 @@ class Bench:
                     sock.close()
         finally:
             await self.fake.stop()
+
+    def _cloudflare(self) -> tuple[AccessVerifier, dict[str, str]]:
+        """A verifier whose keys come from a fake fetcher, and the header Cloudflare Access would add."""
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        jwk = {**json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(key.public_key())), "kid": "e2e", "alg": "RS256"}
+
+        async def fetch(url: str) -> dict:
+            self.cf_keys.append(url)
+            return {"keys": [jwk]}
+
+        now = int(time.time())
+        claims = {"iss": f"https://{CF_TEAM}.cloudflareaccess.com", "aud": [CF_AUD], "exp": now + 3600, "iat": now}
+        assertion = jwt.encode(claims, key, algorithm="RS256", headers={"kid": "e2e"})
+        return AccessVerifier(CF_TEAM, CF_AUD, fetch_keys=fetch), {"Cf-Access-Jwt-Assertion": assertion}
 
     def start(self) -> Bench:
         self._thread.start()

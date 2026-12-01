@@ -37,6 +37,15 @@ is set and it carries a proxy header) is the web view's, with these differences:
 
 These refusals come after the cookie check, so an unpaired request still gets 401.
 
+That is `http.auth` `"token"`, the default. With `"cloudflare"` a public request needs a valid `Cf-Access-Jwt-Assertion`
+(Cloudflare Access's signed token) instead of the cookie, on every route the page included: missing or bad is 401
+`{"error": "Sign in through Cloudflare Access: this request has no valid Cloudflare Access token", "auth":
+"cloudflare"}`, and keys that cannot be fetched are 503 `{"error": "could not fetch Cloudflare Access keys"}`. With
+`"off"` a public request needs nothing. In both, `?t=` on the public URL is 403 `public_bearer`, and the cookie is not
+accepted there. Local requests and every other rule above are the same in every mode
+([sign-in modes](../features/public-access/README.md#sign-in-modes)). The pairing cookie carries `Max-Age`
+(`http.cookie_days`, default 365 days).
+
 CORS preflights are refused (403). Every response carries `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`,
 `X-Content-Type-Options: nosniff` and a `default-src 'self'` Content-Security-Policy whose `script-src` adds the
 SHA-256 of the page's inline import map (`'sha256-...'`, read from `web/index.html` once when the daemon starts). An
@@ -60,7 +69,7 @@ unexpected failure is 500 `internal error` with the detail only in the daemon's 
 
 | Route | Does |
 | ----- | ---- |
-| `GET /api/status` | `version`, `operator_callsign`, `started_utc`, `links` (as below), `decoders` (`name`, `found`, `version`, `path`, `why_not`), `recordings` (count), `tx` (the tx state, below), `echo` (the echo state, below), `access` (`{"public", "transmit"}` for the asking request: whether it came through the public URL, and whether it may arm and send) |
+| `GET /api/status` | `version`, `operator_callsign`, `started_utc`, `links` (as below), `decoders` (`name`, `found`, `version`, `path`, `why_not`), `recordings` (count), `tx` (the tx state, below), `echo` (the echo state, below), `access` (`{"public", "transmit", "auth"}` for the asking request: whether it came through the public URL, whether it may arm and send, and `http.auth`: `token`, `cloudflare` or `off`) |
 | `GET /api/links` | Every configured link (below) |
 | `POST /api/links` | Add a link: `{"id"?, "kind": "client", "host", "port": 17000, "module", "capture": true, "enabled": true, "lstn_fallback": true}`. `id` defaults to `<host>-<module>` in lower case; 201 with the link. An enabled link starts at once |
 | `PUT /api/links/{id}` | Change `module`, `capture`, `enabled` or `lstn_fallback` (any other field is 400). A new module or fallback setting relinks a running link; `enabled: false` stops the link, `true` starts it |
@@ -85,7 +94,7 @@ unexpected failure is 500 `internal error` with the detail only in the daemon's 
 | `POST /api/tx/stop` | End the stream being sent within one frame (or cancel a send still waiting for a quiet module, which sends nothing), and any passes of its send still to come (sending stays armed). Answers the tx state |
 | `POST /api/sends` | `{"clip", "link"?, "dst"?, "repeat"?: 1, "gap_s"?, "meta_text"?, "callsign"?}`: start a [send](../features/transmit/README.md#sending). `clip` is `builtin:NAME`, `rec:ID` or a clip id (8+ digits); `link` defaults to the only link (else 400); `repeat` is 1-10; `gap_s` defaults to and may not be below the 5 s spacing (409 `too_soon`). 202 with the `send_started` body. An unknown clip or a bad `dst`, `meta_text` (over 52 bytes) or `repeat` is 400, an unknown link 404; a refusal by the guard now (`disarmed`, `too_long`, `busy_sending`, ...) is 409 and nothing is sent. Later refusals (`module_busy`, `link_not_ready`) come in `send_finished` |
 | `PUT /api/echo` | `{"enabled"?, "delay_s"?, "sources"?, "max_s"?, "target"?, "meta"?}`: turn [delayed echo](../features/echo/README.md) on or off and change its settings; only the fields given change, and everything but `enabled` is saved to the config's `echo` block. Answers the echo state. A bad value (`delay_s` outside 0.5-60, `sources` with `*`, `max_s` over `tx.max_stream_s`, `meta` not `text`/`keep`, an unknown `target` link, an unknown field) is 400 and changes nothing |
-| `GET /api/settings` | The settings: `operator_callsign`, `link_suffix`, `capture` (`only_sources`, `retention_days`, `max_gb`), `tx` (`arm_minutes`, `max_stream_s`, `public_ok`), and, read-only, `limits` (the fixed transmit limits: `spacing_s`, `duty_fraction`, `duty_window_s`, `max_per_hour`, `busy_quiet_s`, `busy_wait_s`) and `http` (the listener as it runs: `bind`, `port`, `tls`, `public_url`, `public_allow_transmit`); `notes` is `[]` |
+| `GET /api/settings` | The settings: `operator_callsign`, `link_suffix`, `capture` (`only_sources`, `retention_days`, `max_gb`), `tx` (`arm_minutes`, `max_stream_s`, `public_ok`), and, read-only, `limits` (the fixed transmit limits: `spacing_s`, `duty_fraction`, `duty_window_s`, `max_per_hour`, `busy_quiet_s`, `busy_wait_s`) and `http` (the listener as it runs: `bind`, `port`, `tls`, `public_url`, `public_allow_transmit`, `auth`); `notes` is `[]` |
 | `PUT /api/settings` | `{"operator_callsign"?, "link_suffix"?, "capture"?: {"only_sources"?, "retention_days"?, "max_gb"?}, "tx"?: {"arm_minutes"?, "max_stream_s"?}}`: change the settings by the config file's rules and save them; only the fields given change (`null` clears `retention_days` or `max_gb`). Answers the settings, with `notes` saying what else changed: a lowered `tx.max_stream_s` lowers an `echo.max_s` above it. A new callsign or suffix relinks every running link (`DISC`, then a new link under the new link callsign) and starts an enabled link that could not link for want of a usable callsign. While sending is armed or a stream is going out it is 409 `disarm first: ...`. A callsign a reflector would not accept, a suffix that is not one M17 character, a callsign too long to take the suffix, `arm_minutes` outside 1-240, `max_stream_s` outside 1-120, a negative or non-number capture limit, an empty source, or any other field (`tx.public_ok`, `http`, `echo`) is 400 and changes nothing |
 | `GET /api/events` | Server-Sent Events, below |
 | `POST /api/token/rotate` | Write a new token; 204. Every cookie and Bearer token from the old one gets 401 from then on |

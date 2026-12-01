@@ -1,15 +1,17 @@
 # Public URL behind a reverse proxy
 
 **Status:** shipped, off by default; the web view's public address behind Cloudflare Access and a reverse proxy;
-arming and sending from it only with `http.public_allow_transmit`.
+sign-in there by pairing cookie, by Cloudflare Access's own token, or none (`http.auth`); arming and sending from it
+only with `http.public_allow_transmit`.
 
 The rule stays: keep the bench off the internet. This is the one exception, for an owner who already publishes local
 tools behind a login: **Cloudflare Access**, then `cloudflared`, then a reverse proxy (nginx) on the same computer.
 The bench cannot check that Access is there. Without a login in front, do not set it up.
 
 The daemon still listens only on loopback or a private address ([LAN access](../lan-access/README.md)); the proxy is
-what reaches it. Through the public URL only a paired browser gets in (the `m17bench` cookie); the agent token
-(`Authorization: Bearer`) works on loopback and the LAN only.
+what reaches it. Through the public URL a browser gets in by the [sign-in mode](#sign-in-modes) `http.auth` picks: a
+paired browser (the `m17bench` cookie, the default), a valid Cloudflare Access token, or nothing. The agent token
+(`Authorization: Bearer`) works on loopback and the LAN only, in every mode.
 
 ## Config
 
@@ -22,8 +24,56 @@ what reaches it. Through the public URL only a paired browser gets in (the `m17b
 | --- | ------- |
 | `http.public_url` | The published URL: `https`, a DNS name with a dot (never an address or `localhost`), an optional port and base path; no query, fragment or user. Unset (the default): only the listen address, `localhost` and `127.0.0.1` are accepted |
 | `http.public_allow_transmit` | `true` lets requests from the public URL arm and send. Default `false` |
+| `http.auth` | How a public request proves who it is: `"token"` (default), `"cloudflare"` or `"off"`; see [sign-in modes](#sign-in-modes) |
+| `http.cloudflare` | `{"team": "<team>", "aud": "<AUD tag>"}`, needed for `"cloudflare"`: `team` is the `<team>` of `<team>.cloudflareaccess.com` (the full host or `https://` URL is accepted too), `aud` the Access application's AUD tag |
+| `http.cookie_days` | How long the pairing cookie lasts, in days (above 0, at most 3650). Default 365 |
 
-Both are read when `serve` starts. `serve` prints the public URL and whether sending from it is refused or `ALLOWED`.
+All are read when `serve` starts and cannot be changed over HTTP. `serve` prints the public URL, whether sending from
+it is refused or `ALLOWED`, and `public URL sign-in: ...` (the mode). An unknown mode, or `"cloudflare"` without both
+`team` and `aud`, stops `serve` (exit 2), as any bad config does.
+
+## Sign-in modes
+
+The mode decides only how a **public** request proves who it is. Loopback and LAN requests are the same in every mode
+(the cookie or `Authorization: Bearer`), so the CLI and scripts keep working. Every other rule below (the `Host` check,
+the public `Origin`, the route allow-list, the Bearer refusal, `public_allow_transmit`) holds in every mode.
+
+| Mode | A public request needs | Pairing on the public URL |
+| ---- | ---------------------- | ------------------------- |
+| `token` (default) | The `m17bench` cookie the pairing link set (the page and its files need nothing) | Yes, `GET /?t=...` |
+| `cloudflare` | A valid `Cf-Access-Jwt-Assertion` header, on every request, the page included; the cookie is neither needed nor accepted | No: `?t=` is 403 `public_bearer` |
+| `off` | Nothing: the gateway's login is the only one | No: `?t=` is 403 `public_bearer` |
+
+**token.** The pairing cookie lasts `http.cookie_days` (`Max-Age`, default 365 days), on the public URL and locally, so
+a phone browser keeps it across restarts. Rotating the token still signs every browser out: the cookie is an HMAC of
+the token.
+
+**cloudflare.** Cloudflare Access adds `Cf-Access-Jwt-Assertion`, a signed token, to every request that passed its
+sign-in. The bench checks it: an RS256 signature by one of the team's keys (fetched from
+`https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`, cached, and fetched again when a token names a key the
+cache does not have, at most once a minute), the issuer `https://<team>.cloudflareaccess.com`, an audience that
+includes `http.cloudflare.aud`, and `exp`/`nbf` with 30 s of leeway. A missing or bad token is 401
+`{"error": "Sign in through Cloudflare Access: ...", "auth": "cloudflare"}` (nothing about the token is echoed); keys
+that cannot be fetched are 503 `could not fetch Cloudflare Access keys`. A token that is signed by the team but for
+another application logs one warning naming the audience it carries, so the right AUD tag can be copied from the log;
+the email and the token are never logged.
+
+What Cloudflare must have: an **Access application covering the public hostname** (and its path), whose policy lets
+only you in. Its AUD tag is under Zero Trust > Access > Applications > the application > Overview, "Application
+Audience (AUD) Tag". The team name is the `<team>` of your `<team>.cloudflareaccess.com` (Zero Trust > Settings >
+Custom Pages shows the team domain).
+
+```json
+{"http": {"public_url": "https://tools.example.net/m17/", "auth": "cloudflare",
+          "cloudflare": {"team": "myteam", "aud": "<AUD tag>"}}}
+```
+
+**off.** No proof at all on the public URL: anything that reaches the proxy without passing Cloudflare Access gets in
+(another tunnel, a mistake in the Access policy, a process on the same machine talking to nginx). `serve` warns about
+it on stderr every start. Use `cloudflare` unless you have a reason not to.
+
+In `cloudflare` and `off`, `m17bench pair`, `GET /api/pair` and the line `serve` prints give the listen address's
+link (pairing is for local browsers then), and `pair` says the public URL needs no pairing.
 
 ## What the proxy must do
 
@@ -51,7 +101,7 @@ a public URL is set and the request carries any proxy header (`Forwarded`, `X-Fo
 would otherwise look local. A proxy that sets neither cannot be told from a local script. Without `http.public_url`,
 proxy headers change nothing.
 
-Every public request:
+Every public request (in `token` mode; [sign-in modes](#sign-in-modes) for the others):
 
 - **Pairs only at the base.** The pairing link is `https://tools.example.net/m17/?t=<token>`, which reaches the bench as
   `GET /?t=...`. It sets the `m17bench` cookie (HttpOnly, SameSite=Strict, `Secure`, `Path=/m17/`) and refreshes to
@@ -66,8 +116,8 @@ Every public request:
   `{"error": "not available through the public URL", "refusal": "public_route"}`.
 - Gets redirects the API makes on the public URL, base path included.
 
-The pairing links (`m17bench pair`, `GET /api/pair` and `/api/pair.svg`, the line `serve` prints) are the public URL's,
-whoever asks. `m17bench pair --local` gives the listen address's link.
+In `token` mode the pairing links (`m17bench pair`, `GET /api/pair` and `/api/pair.svg`, the line `serve` prints) are
+the public URL's, whoever asks. `m17bench pair --local` gives the listen address's link.
 
 ## Arming and sending from the public URL
 
@@ -83,8 +133,9 @@ for:
 Everything else of kind `web` stays open: status, links, capture, recordings, clips (listing, uploading, making one
 from a recording and the preview: none of them sends), pairing, the CA download, the event stream, `POST /api/tx/disarm` and `/api/tx/stop`, turning echo off, and `POST /api/token/rotate`.
 
-`GET /api/status` answers `"access": {"public": bool, "transmit": bool}` for the asking request; `transmit` is false
-only for a public request without `public_allow_transmit`. The web view greys out Arm and Send from it.
+`GET /api/status` answers `"access": {"public": bool, "transmit": bool, "auth": "token"|"cloudflare"|"off"}` for the
+asking request; `transmit` is false only for a public request without `public_allow_transmit`, and `auth` is
+`http.auth`. The web view greys out Arm and Send from it.
 
 **Settings are not limited to loopback.** The web view on the public URL can change the operator callsign, the link
 suffix, the capture settings and the transmit limits (`tx.arm_minutes`, `tx.max_stream_s`) even when sending from it is
@@ -103,11 +154,17 @@ except that they can stop it.
   delete recordings and change links; with `public_allow_transmit` it could transmit. Leave that off unless you trust
   every tool on the hostname.
 - The pairing link carries the token in its query, so the proxy's and Cloudflare's request logs may record it. Rotate
-  it (`m17bench token --rotate`) if those logs are not yours alone.
+  it (`m17bench token --rotate`) if those logs are not yours alone. In `cloudflare` and `off` mode the link never
+  crosses the public URL.
+- In `cloudflare` mode the bench trusts the team's keys as Cloudflare publishes them; the certs are fetched over HTTPS
+  by the daemon.
 
 ## The web view
 
-The [web view](../web/README.md) is what the public URL is for. Open the pairing link once
+The [web view](../web/README.md) is what the public URL is for. In `cloudflare` and `off` mode just open
+`https://tools.example.net/m17/`: the page shows no pairing prompts there, and if Cloudflare's token lapses it says
+"Signed out: reload the page to sign in again". Settings says the address needs no pairing, and that rotating the
+token only affects local browsers and scripts. In `token` mode, open the pairing link once
 (`https://tools.example.net/m17/?t=<token>`, from `m17bench pair`); from then on `https://tools.example.net/m17/` opens
 it. The page and its files (`GET /`, `GET /assets/...`, kind `static`) need no cookie: after Cloudflare Access's
 login, the browser comes back from another site, and a SameSite=Strict cookie is not sent on that first load. What the
@@ -121,8 +178,11 @@ always work.
 
 ## Decisions
 
-- **The public URL serves the web view and nothing else.** It uses a session cookie, set once by the pairing link
-  (`m17bench pair`); there is no Bearer token and no `?t=` except on that link. Writes and the websocket must carry the
+- **The public URL serves the web view and nothing else.** In `token` mode it uses a cookie, set once by the pairing
+  link (`m17bench pair`); there is no Bearer token and no `?t=` except on that link.
+- **The sign-in mode is the owner's choice (2026-12-01).** Phone browsers kept losing the session cookie, so the
+  cookie now lasts a year, and the owner can instead let Cloudflare Access's own signed token prove the browser
+  (`cloudflare`, what the owner runs) or rely on the gateway alone (`off`). Local access is unchanged in every mode. Writes and the websocket must carry the
   matching `Origin`, and an explicit allow-list of routes decides what is reachable at all.
 - **Arming and sending from it are off unless `http.public_allow_transmit` is set** (default off). Stop, Disarm and
   turning echo off always work.

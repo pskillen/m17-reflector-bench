@@ -15,7 +15,7 @@ from cryptography import x509
 
 from m17bench import tls as bench_tls
 from m17bench.cli._common import EXIT_OK, CliError, add_data_arg, config_of, data_dir_of, emit_json, error
-from m17bench.config import DEFAULT_HTTP_PORT, Config, ConfigError, normalise_public_url, resolve_tls
+from m17bench.config import DEFAULT_HTTP_PORT, Config, ConfigError, http_auth, normalise_public_url, resolve_tls
 from m17bench.secret import SecretError, TokenSource, rotate_token
 from m17bench.server.runtime import (
     PLAIN_HTTP_LAN,
@@ -77,10 +77,12 @@ def _address(args: argparse.Namespace, cfg: Config) -> tuple[str, int, bool, boo
     return host, port, resolve_tls(str(cfg.http.get("tls", "auto")), host), False
 
 
-def _public_url(args: argparse.Namespace, cfg: Config) -> str | None:
-    """The running daemon's public URL, else the one the config would give."""
+def _public_url(args: argparse.Namespace, cfg: Config) -> tuple[str | None, str]:
+    """The running daemon's public URL and ``http.auth``, else the ones the config would give."""
     live = live_daemon(data_dir_of(args, cfg))
-    return normalise_public_url(live.get("public_url") if live is not None else cfg.http.get("public_url"))
+    if live is not None:
+        return normalise_public_url(live.get("public_url")), str(live.get("auth") or "token")
+    return normalise_public_url(cfg.http.get("public_url")), http_auth(cfg.http).mode
 
 
 def cmd_token(args: argparse.Namespace) -> int:
@@ -102,7 +104,10 @@ def cmd_pair(args: argparse.Namespace) -> int:
     cfg = config_of(args)
     host, port, secure, live = _address(args, cfg)
     token = TokenSource(data_dir_of(args, cfg)).current()
-    public_url = None if args.local else _public_url(args, cfg)
+    public_url, auth = _public_url(args, cfg)
+    signed_in_publicly = public_url is not None and auth != "token"
+    if args.local or signed_in_publicly:
+        public_url = None
     url = public_pairing_url(public_url, token) if public_url else pairing_url(host, port, token, tls=secure)
     if not live:
         print("the daemon is not running: this is the link it will use", file=sys.stderr)
@@ -112,6 +117,9 @@ def cmd_pair(args: argparse.Namespace) -> int:
         print(url)
         if not args.no_qr:
             segno.make_qr(url).terminal(compact=True)
+    if signed_in_publicly:
+        how = "Cloudflare Access signs browsers in there" if auth == "cloudflare" else "http.auth is off"
+        print(f"this is the local link; the public URL needs no pairing ({how})", file=sys.stderr)
     if public_url:
         print("this is the public URL's link; `m17bench pair --local` gives the listen address's", file=sys.stderr)
         return EXIT_OK

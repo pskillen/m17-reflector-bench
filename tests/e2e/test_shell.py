@@ -124,7 +124,7 @@ def test_under_the_public_url_behind_a_path_prefix(prefixed_bench: Bench, page_a
 
     # No sending from here: Live says so and offers no arming.
     hello = wait_for_event(page, seen, lambda e: e.get("type") == "hello")
-    assert hello["status"]["access"] == {"public": True, "transmit": False}
+    assert hello["status"]["access"] == {"public": True, "transmit": False, "auth": "token"}
     expect(page.get_by_text("Sending is off for this address.")).to_be_visible()
     expect(page.get_by_role("button", name=re.compile(r"^Arm", re.IGNORECASE))).to_have_count(0)
 
@@ -139,3 +139,38 @@ def test_live_has_no_horizontal_scroll(bench: Bench, page_at, viewport: str) -> 
     bench.play(0x2345, frames=20, gap_s=0.02).result(10)
     expect(page.locator("[data-test=activity-row]")).to_have_count(1)
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+def test_cloudflare_mode_on_the_public_url_needs_no_pairing(tmp_path, page_at) -> None:
+    from e2e.conftest import Bench
+
+    bench = Bench(tmp_path, prefixed=True, cloudflare=True).start()
+    try:
+        page = page_at()
+        seen = watch_events(page)
+        page.goto(f"{bench.public_base}#/live")  # no pairing link, no cookie: the gateway's header is enough
+        expect(page.locator("[data-test=connection] .dot.open")).to_be_visible()
+        expect(page.locator("[data-test=link-card]")).to_have_attribute("data-state", "linked")
+        expect(page.locator("[data-test=not-paired]")).to_have_count(0)
+        assert page.context.cookies() == []
+        hello = wait_for_event(page, seen, lambda e: e.get("type") == "hello")
+        assert hello["status"]["access"] == {"public": True, "transmit": False, "auth": "cloudflare"}
+        assert bench.cf_keys == ["https://benchteam.cloudflareaccess.com/cdn-cgi/access/certs"]
+
+        # Settings: no pairing prompt here, and rotating the token says it only touches local browsers and scripts.
+        page.goto(f"{bench.public_base}#/settings")
+        expect(page.locator("[data-test=gateway-sign-in]")).to_contain_text("Cloudflare Access signs you in here")
+        expect(page.locator("[data-test=pair-show]")).to_have_count(0)
+        page.locator("[data-test=token-rotate]").click()
+        expect(page.get_by_text("This only affects local browsers and scripts")).to_be_visible()
+        page.locator("[data-test=token-rotate-confirm]").click()
+        expect(page.locator("[data-test=token-rotate]")).to_be_visible()
+        expect(page.locator("[data-test=not-paired]")).to_have_count(0)
+        expect(page.locator("[data-test=signed-out]")).to_have_count(0)
+
+        # The listen address still needs pairing.
+        local = page_at()
+        local.goto(bench.base_url)
+        expect(local.locator("[data-test=not-paired]")).to_be_visible()
+    finally:
+        bench.stop()

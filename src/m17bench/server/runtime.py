@@ -68,9 +68,10 @@ def write_daemon_json(
     ca: Path | None = None,
     started_utc: str | None = None,
     public_url: str | None = None,
+    auth: str = "token",
 ) -> dict:
     """Write ``daemon.json`` atomically, mode 0600: ``pid``, ``host``, ``port``, ``tls``, ``ca`` (the CA certificate's
-    path when serving HTTPS, else null), ``started_utc``, ``public_url`` (as served, or null)."""
+    path when serving HTTPS, else null), ``started_utc``, ``public_url`` (as served, or null), ``auth`` (``http.auth`` as served)."""
     state = {
         "pid": os.getpid(),
         "host": host,
@@ -79,6 +80,7 @@ def write_daemon_json(
         "ca": str(ca) if ca is not None else None,
         "started_utc": started_utc or datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z"),
         "public_url": public_url,
+        "auth": auth,
     }
     with NamedTemporaryFile(mode="w", encoding="utf-8", dir=data_dir, prefix=".daemon-", delete=False) as temp:
         path = Path(temp.name)

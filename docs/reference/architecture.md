@@ -60,6 +60,6 @@ datagram.
 | From | Door | Gets |
 | ---- | ---- | ---- |
 | Loopback or the [LAN](../features/lan-access/README.md) | Bearer token (CLI, scripts) or the paired cookie (browser) | The whole API |
-| The [public URL](../features/public-access/README.md), through a login gateway and proxy | The paired cookie only, with a matching `Origin` | Only the routes on the web view's allow-list; arming and sending only if `http.public_allow_transmit` is on |
+| The [public URL](../features/public-access/README.md), through a login gateway and proxy | Per `http.auth`: the paired cookie (`token`, default), a verified Cloudflare Access token (`cloudflare`) or nothing (`off`); never Bearer; a matching `Origin` | Only the routes on the web view's allow-list; arming and sending only if `http.public_allow_transmit` is on |
 
 The listener itself stays on loopback or a private address; the proxy is what reaches it.

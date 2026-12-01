@@ -21,6 +21,8 @@ _KNOWN = ("operator_callsign", "link_suffix", "data_dir", "capture", "codec", "l
 DEFAULT_REFLECTOR_PORT = 17000
 DEFAULT_HTTP_PORT = 8770
 TLS_SETTINGS = ("auto", "on", "off")
+AUTH_MODES = ("token", "cloudflare", "off")
+DEFAULT_COOKIE_DAYS = 365
 
 
 class ConfigError(ValueError):
@@ -67,6 +69,61 @@ def normalise_public_url(value: Any) -> str | None:
         raise wrong
     authority = host if port in (None, 443) else f"{host}:{port}"
     return f"https://{authority}/" + (f"{segments}/" if segments else "")
+
+
+_TEAM_RE = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
+_ACCESS_SUFFIX = ".cloudflareaccess.com"
+
+
+def normalise_team(value: Any) -> str:
+    """``http.cloudflare.team`` as the bare team name: ``team``, ``team.cloudflareaccess.com`` and
+    ``https://team.cloudflareaccess.com/`` all give ``team``. Raises ``ConfigError``."""
+    wrong = ConfigError(
+        "http.cloudflare.team must be your Cloudflare Zero Trust team name, as in <team>.cloudflareaccess.com"
+    )
+    if not isinstance(value, str):
+        raise wrong
+    team = value.strip().lower().removeprefix("https://").rstrip("/").removesuffix(_ACCESS_SUFFIX)
+    if not _TEAM_RE.fullmatch(team):
+        raise wrong
+    return team
+
+
+@dataclass(frozen=True)
+class HttpAuth:
+    """How a public request proves who it is (``http.auth``): ``mode`` is one of ``AUTH_MODES``; ``team`` and ``aud``
+    are set only for ``cloudflare``; ``cookie_days`` is the pairing cookie's lifetime."""
+
+    mode: str = "token"
+    team: str | None = None
+    aud: str | None = None
+    cookie_days: float = DEFAULT_COOKIE_DAYS
+
+
+def http_auth(http: dict) -> HttpAuth:
+    """``http.auth``, ``http.cloudflare`` and ``http.cookie_days`` checked and normalised. Raises ``ConfigError``:
+    an unknown mode, or ``cloudflare`` without both ``team`` and ``aud``."""
+    mode = http.get("auth", "token")
+    if mode not in AUTH_MODES:
+        raise ConfigError("http.auth must be token, cloudflare or off")
+    days = http.get("cookie_days", DEFAULT_COOKIE_DAYS)
+    if not _number(days) or not 0 < days <= 3650:
+        raise ConfigError("http.cookie_days must be a number above 0 and at most 3650")
+    cloudflare = http.get("cloudflare")
+    if cloudflare is not None and not isinstance(cloudflare, dict):
+        raise ConfigError('http.cloudflare must be a JSON object: {"team": ..., "aud": ...}')
+    cloudflare = cloudflare or {}
+    if mode != "cloudflare":
+        return HttpAuth(mode=mode, cookie_days=days)
+    if not cloudflare.get("team") or not cloudflare.get("aud"):
+        raise ConfigError(
+            "http.auth is cloudflare: set http.cloudflare.team (your <team>.cloudflareaccess.com) and "
+            "http.cloudflare.aud (the Access application's AUD tag)"
+        )
+    aud = cloudflare["aud"]
+    if not isinstance(aud, str) or not aud.strip() or not aud.strip().isascii():
+        raise ConfigError("http.cloudflare.aud must be the Access application's AUD tag")
+    return HttpAuth(mode=mode, team=normalise_team(cloudflare["team"]), aud=aud.strip(), cookie_days=days)
 
 
 def normalise_capture(raw: Any) -> dict:
@@ -282,6 +339,7 @@ def load_config(path: Path) -> Config:
             raise ConfigError(f"{path}: http.public_allow_transmit must be true or false")
         try:
             normalise_public_url(config.http.get("public_url"))
+            http_auth(config.http)
         except ConfigError as exc:
             raise ConfigError(f"{path}: {exc}") from None
     if "tx" in raw:

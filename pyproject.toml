@@ -30,6 +30,7 @@ dependencies = [
     "pydantic",
     "httpx",
     "cryptography>=50.0.2",
+    "pyjwt[crypto]>=2.10",
     "segno>=1.6.6",
     "numpy",
     "scipy",

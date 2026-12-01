@@ -4,8 +4,17 @@ Versions are bare SemVer (`0.1.0`, `0.1.0-rc.1`). Each release on GitHub takes i
 
 ## Unreleased
 
+### Added
+
+- **Sign-in mode for the public URL** (`http.auth`). `token` (the default) is the pairing cookie as before;
+  `cloudflare` admits a public request on Cloudflare Access's own signed token (`Cf-Access-Jwt-Assertion`, checked
+  against the team's keys and the application's AUD tag, `http.cloudflare`), with no pairing; `off` asks for nothing
+  and warns at start. Loopback and LAN access is unchanged in every mode. `GET /api/status` `access` gains `auth`.
+
 ### Fixed
 
+- **Phones losing their pairing.** The pairing cookie was a session cookie, which phone browsers drop. It now lasts
+  `http.cookie_days` (default 365 days), on the public URL and locally.
 - **Reflectors that ignore listen-only requests.** A reflector that never answers `LSTN` (neither accepting nor
   refusing it) left the link stuck in `linking`, asking every 5 s for ever. The link now falls back to `CONN` after
   three unanswered `LSTN`s, as it already did after a refusal, and says why on the link card (`fallback_reason`).

@@ -24,9 +24,11 @@ from m17bench import tls as bench_tls
 from m17bench.codec.base import FRAME_BYTES, CodecError, Encoder
 from m17bench.codec.compare import compare_decoders
 from m17bench.codec.wavio import wav_bytes
+from m17bench.config import HttpAuth
 from m17bench.daemon import EVENT_TYPES, Daemon, DaemonError, Subscription
 from m17bench.secret import SecretError, TokenSource, rotate_token
 from m17bench.server.auth import AuthMiddleware, public_refusal
+from m17bench.server.cloudflare import AccessVerifier
 from m17bench.server.runtime import pairing_url, public_pairing_url
 from m17bench.server.static import create_router, import_map_hash, web_dir
 from m17bench.store.clips import MAX_UPLOAD, Clip, ClipError, ClipStore
@@ -282,6 +284,7 @@ class HttpOut(BaseModel):
     tls: bool
     public_url: str | None
     public_allow_transmit: bool
+    auth: Literal["token", "cloudflare", "off"] = Field(description="http.auth: how a public request proves who it is")
 
 
 class SettingsIn(BaseModel):
@@ -309,6 +312,10 @@ class AccessOut(BaseModel):
     public: bool = Field(description="the request came through the public URL")
     transmit: bool = Field(
         description="this request may arm and send (false only publicly without public_allow_transmit)"
+    )
+    auth: Literal["token", "cloudflare", "off"] = Field(
+        description="how a public request proves who it is (http.auth): the pairing cookie, Cloudflare Access, or "
+        "nothing; local requests always use the token"
     )
 
 
@@ -544,10 +551,14 @@ def create_app(
     port: int | None = None,
     public_url: str | None = None,
     public_transmit: bool = False,
+    auth: HttpAuth | None = None,
+    verifier: AccessVerifier | None = None,
 ) -> FastAPI:
     """The API for ``daemon``. With ``manage`` the app's lifespan starts and stops the daemon. ``bind``, ``port`` and
     ``tls`` describe the listener, for the Host check and the pairing link. ``public_url`` (normalised) is the URL a
-    reverse proxy publishes it under; ``public_transmit`` lets requests from there arm and send (``server.auth``)."""
+    reverse proxy publishes it under; ``public_transmit`` lets requests from there arm and send; ``auth`` is how
+    requests from there prove who they are (``config.http_auth``; ``verifier`` is for tests) (``server.auth``)."""
+    auth = auth or HttpAuth()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -579,6 +590,8 @@ def create_app(
         public_url=public_url,
         public_transmit=public_transmit,
         script_hash=import_map_hash(root),
+        auth=auth,
+        verifier=verifier,
     )
 
     @app.exception_handler(DaemonError)
@@ -623,7 +636,8 @@ def create_app(
     # -- status and links -----------------------------------------------------------------------------------------
 
     def _status(public: bool) -> dict:
-        return {**daemon.status(), "access": {"public": public, "transmit": not (public and not public_transmit)}}
+        transmit = not (public and not public_transmit)
+        return {**daemon.status(), "access": {"public": public, "transmit": transmit, "auth": auth.mode}}
 
     @app.get("/api/status", response_model=StatusOut, responses=ERRORS)
     async def status(request: Request) -> dict:
@@ -715,6 +729,7 @@ def create_app(
             "tls": app.state.tls,
             "public_url": public_url,
             "public_allow_transmit": public_transmit,
+            "auth": auth.mode,
         }
         return {**daemon.settings(), "http": http}
 
@@ -918,7 +933,7 @@ def create_app(
     # The workbench's routes_system.py (commit b0ceac0) in the bench's words: the CA certificate, never a key.
 
     def _pairing_url(request: Request) -> str:
-        if public_url is not None:
+        if public_url is not None and auth.mode == "token":  # other modes: the public URL needs no pairing
             return public_pairing_url(public_url, request.state.m17bench_token)
         port = app.state.port if app.state.port is not None else request.url.port
         return pairing_url(app.state.bind, port, request.state.m17bench_token, tls=app.state.tls)
