@@ -6,7 +6,7 @@ import htm from "htm";
 import { h } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { api } from "../api.js";
-import { access, applyStatus, links, notice, paired, status } from "../state.js";
+import { access, applyStatus, gatewaySignIn, links, notice, paired, status } from "../state.js";
 
 const html = htm.bind(h);
 
@@ -339,6 +339,8 @@ function Decoders() {
   </section>`;
 }
 
+const SIGN_IN = { token: "the pairing cookie", cloudflare: "Cloudflare Access", off: "none" };
+
 function Access({ settings }) {
   const [pair, setPair] = useState(null);
   const [tls, setTls] = useState(null);
@@ -363,7 +365,7 @@ function Access({ settings }) {
       await api("api/token/rotate", { method: "POST" });
       setPair(null);
       setConfirming(false);
-      paired.value = false; // this browser's cookie came from the old token
+      if (!gateway) paired.value = false; // this browser's cookie came from the old token
     } catch (failure) {
       setError(words(failure));
     } finally {
@@ -371,13 +373,19 @@ function Access({ settings }) {
     }
   }
   const http = settings.http ?? {};
+  const gateway = gatewaySignIn(access.value); // this page is signed in by the gateway: no pairing here
   return html`<section class="panel" aria-label="Access">
     <h2>Access</h2>
-    <div class="row">
-      ${pair
-        ? html`<button type="button" onClick=${() => setPair(null)}>Hide the pairing link</button>`
-        : html`<button type="button" onClick=${show} data-test="pair-show">Show the pairing link</button>`}
-    </div>
+    ${gateway
+      ? html`<p class="small" data-test="gateway-sign-in">
+          ${access.value.auth === "cloudflare" ? "Cloudflare Access signs you in here" : "This address asks for no sign-in of its own (http.auth off)"}:
+          no pairing needed. Pairing is for browsers on the bench's own address.
+        </p>`
+      : html`<div class="row">
+          ${pair
+            ? html`<button type="button" onClick=${() => setPair(null)}>Hide the pairing link</button>`
+            : html`<button type="button" onClick=${show} data-test="pair-show">Show the pairing link</button>`}
+        </div>`}
     ${pair &&
     html`<div class="pairing" data-test="pairing">
       <p class="warn-line small">This link carries your token: anyone with it can use the bench.</p>
@@ -386,8 +394,13 @@ function Access({ settings }) {
     </div>`}
     <div class="danger">
       ${confirming
-        ? html`<p>Every paired browser and script must pair again, this one too.</p>
+        ? html`<p>
+              ${gateway
+                ? "This only affects local browsers and scripts: each must pair again. This page stays signed in."
+                : "Every paired browser and script must pair again, this one too."}
+            </p>
             ${access.value.public &&
+            !gateway &&
             html`<p class="small" data-test="rotate-public-note">
               You are on the public URL: to pair again, run <code>m17bench pair</code> on the bench machine.
             </p>`}
@@ -406,7 +419,8 @@ function Access({ settings }) {
     <p class="small" data-test="settings-public">
       ${http.public_url
         ? html`Public URL <span class="mono break">${http.public_url}</span>: sending from it is
-            ${http.public_allow_transmit ? "on" : "off"} (<code>http.public_allow_transmit</code>).`
+            ${http.public_allow_transmit ? "on" : "off"} (<code>http.public_allow_transmit</code>); sign-in there:
+            ${SIGN_IN[http.auth ?? "token"]} (<code>http.auth</code>).`
         : "No public URL (http.public_url) is set."}
     </p>
     <p class="muted small">Listening on <span class="mono">${http.bind}:${http.port}</span>${http.tls ? " (HTTPS)" : ""}; change it in the config file and restart.</p>

@@ -5,7 +5,7 @@ import { h } from "preact";
 import { useState } from "preact/hooks";
 import { api } from "../api.js";
 import { useNow } from "../format.js";
-import { armedUntil, connected, notice, paired, status, tx, txSeen } from "../state.js";
+import { access, armedUntil, connected, gatewaySignIn, notice, paired, status, tx, txSeen } from "../state.js";
 import { Compare } from "./compare.js";
 import { Echo } from "./echo.js";
 import { Library } from "./library.js";
@@ -97,6 +97,12 @@ function Screens({ active }) {
 }
 
 function NotPaired() {
+  if (gatewaySignIn(access.value)) {
+    return html`<section class="panel not-paired" data-test="signed-out">
+      <h2>Signed out</h2>
+      <p>Cloudflare Access did not vouch for this request: reload the page to sign in again.</p>
+    </section>`;
+  }
   return html`<section class="panel not-paired" data-test="not-paired">
     <h2>Not paired</h2>
     <p>Open the pairing link from <code>m17bench pair</code> in this browser.</p>

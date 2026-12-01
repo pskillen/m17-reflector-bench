@@ -1,5 +1,5 @@
 // Talking to the bench. Every URL is relative to the page, so the bench also works under a path behind a proxy.
-import { applyEvent, applyStatus, connected, paired } from "./state.js";
+import { access, applyEvent, applyStatus, connected, paired } from "./state.js";
 
 export class ApiError extends Error {
   constructor(status, error, refusal = null) {
@@ -10,7 +10,8 @@ export class ApiError extends Error {
   }
 }
 
-// `path` is relative (`api/status`). JSON in and out; throws ApiError. A 401 means this browser is not paired.
+// `path` is relative (`api/status`). JSON in and out; throws ApiError. A 401 means this browser is not paired, or (when
+// the answer says `auth: "cloudflare"`) that its Cloudflare Access sign-in is no longer good.
 export async function api(path, { method = "GET", body } = {}) {
   const headers = { Accept: "application/json" };
   if (body !== undefined) headers["Content-Type"] = "application/json";
@@ -35,7 +36,10 @@ export async function api(path, { method = "GET", body } = {}) {
       data = null;
     }
   }
-  if (response.status === 401) paired.value = false;
+  if (response.status === 401) {
+    if (data?.auth === "cloudflare") access.value = { ...access.peek(), public: true, auth: "cloudflare" };
+    paired.value = false;
+  }
   if (!response.ok) {
     throw new ApiError(response.status, data?.error ?? `HTTP ${response.status}`, data?.refusal ?? null);
   }

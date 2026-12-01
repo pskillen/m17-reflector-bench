@@ -22,9 +22,13 @@ PREFIX = "/m17"
 
 
 class PrefixShim:
-    def __init__(self, app: ASGIApp, prefix: str = PREFIX, *, client: str = "127.0.0.1") -> None:
-        """``prefix`` without a trailing slash; ``client`` goes in ``X-Forwarded-For``."""
+    def __init__(
+        self, app: ASGIApp, prefix: str = PREFIX, *, client: str = "127.0.0.1", add: dict[str, str] | None = None
+    ) -> None:
+        """``prefix`` without a trailing slash; ``client`` goes in ``X-Forwarded-For``. ``add`` is headers put on every
+        request, as Cloudflare Access adds ``Cf-Access-Jwt-Assertion``."""
         self.app = app
+        self.add = [(k.lower().encode(), v.encode()) for k, v in (add or {}).items()]
         self.prefix = prefix.rstrip("/")
         self.client = client
 
@@ -39,7 +43,7 @@ class PrefixShim:
         raw_path: bytes = scope.get("raw_path") or path.encode()
         prefix = self.prefix.encode()
         headers = [(k, v) for k, v in scope["headers"] if k.lower() not in (b"x-forwarded-for", b"x-forwarded-proto")]
-        headers += [(b"x-forwarded-for", self.client.encode()), (b"x-forwarded-proto", b"https")]
+        headers += [(b"x-forwarded-for", self.client.encode()), (b"x-forwarded-proto", b"https"), *self.add]
         inner = {
             **scope,
             "path": path[len(self.prefix) :],

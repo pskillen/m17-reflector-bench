@@ -8,11 +8,15 @@ const STRIP = 600; // frame cells kept per open stream
 export const status = signal(null); // the last whole status
 export const links = signal([]); // status.links, kept current by link_status and stream events
 export const tx = signal(null); // status.tx, kept current by tx_state
-export const access = signal({ public: false, transmit: true });
+export const access = signal({ public: false, transmit: true, auth: "token" });
 // Open streams by key: {link, stream, sid, src, dst, frames, missing, cells: [[fn, class]], seen}
 export const active = signal({});
 export const recent = signal([]); // the last RECENT stream_close events, newest first
 export const paired = signal(true); // false after any 401
+// Signed in by the gateway, not paired: an `access` on the public URL with http.auth cloudflare or off.
+export function gatewaySignIn(value) {
+  return Boolean(value.public) && (value.auth ?? "token") !== "token";
+}
 export const connected = signal("connecting"); // connecting | open | closed
 export const notice = signal(null); // {words, at}: the last failed action, shown until dismissed
 // The last recording_changed or recording_deleted event: Library and Recording re-read when it changes.
